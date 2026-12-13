@@ -1,8 +1,12 @@
 import io
+import csv
+import hashlib
+import os
 import time
 import pickle
 import warnings
 from math import ceil, prod
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -16,7 +20,8 @@ from scipy.stats import chi2_contingency, fisher_exact
 import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from statsmodels.stats.anova import anova_lm
-from statsmodels.stats.diagnostic import het_breuschpagan
+from statsmodels.stats.oneway import anova_oneway
+from statsmodels.stats.diagnostic import het_breuschpagan, lilliefors
 from statsmodels.stats.stattools import durbin_watson
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 
@@ -49,38 +54,42 @@ from sklearn.cluster import KMeans, AgglomerativeClustering, DBSCAN
 from sklearn.mixture import GaussianMixture
 from sklearn.decomposition import PCA
 
-# Les avertissements restent visibles pour faciliter le diagnostic.
+warnings.filterwarnings("ignore", category=FutureWarning)
 
 # =====================================================
 # CONFIGURATION ET THÈME (modifie les couleurs ici)
 # =====================================================
 st.set_page_config(page_title="DataLab Pro", page_icon="📊", layout="wide")
-st.session_state['_n_graph']=0
+# Compteur de graphiques pour éviter les conflits de clés
+# On initialise seulement si ce n'est pas déjà fait (pour éviter les réinitialisations
+# intempestives lors des changements de page)
+if "_n_graph" not in st.session_state:
+    st.session_state['_n_graph'] = 0
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=Space+Grotesk:wght@500;700&display=swap');
+/* Polices système : évite une requête réseau au chargement */
 
 /* ===== THÈME : change seulement ces lignes ===== */
 :root {
-    --accent: #8B5CF6;
-    --accent2: #22D3EE;
-    --fond1: #070B14;
-    --fond2: #120B2E;
+    --accent: #35C6B0;
+    --accent2: #8BE2D4;
+    --fond1: #081B22;
+    --fond2: #102A33;
     --panneau: rgba(255,255,255,.04);
-    --texte: #EAF0FF;
-    --doux: rgba(234,240,255,.62);
-    --bordure: rgba(255,255,255,.09);
-    --rgb: 139,92,246;
+    --texte: #F4F6FA;
+    --doux: rgba(226,232,240,.82);
+    --bordure: rgba(255,255,255,.14);
+    --rgb: 53,198,176;
 }
 /* =============================================== */
 
-html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
-h1, h2, h3, h4 { font-family: 'Space Grotesk', sans-serif; letter-spacing: -.01em; }
+html, body { font-family: Inter, "Segoe UI", Arial, sans-serif; }
+h1, h2, h3, h4 { font-family: "Space Grotesk", Inter, "Segoe UI", sans-serif; letter-spacing: -.01em; }
 
 .stApp {
     background:
         radial-gradient(900px 500px at 8% -5%, rgba(var(--rgb),.22), transparent 60%),
-        radial-gradient(800px 500px at 100% 0%, rgba(34,211,238,.14), transparent 60%),
+        radial-gradient(800px 500px at 100% 0%, rgba(100,116,139,.10), transparent 60%),
         linear-gradient(160deg, var(--fond1) 0%, var(--fond2) 100%);
     background-attachment: fixed; color: var(--texte);
 }
@@ -95,7 +104,7 @@ h1, h2, h3, h4, h5, h6, p, label, li, span { color: var(--texte); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 [data-testid="stSidebar"] {
-    background: linear-gradient(180deg, rgba(18,11,46,.92), rgba(7,11,20,.96));
+    background: linear-gradient(180deg, #102A33, #081B22);
     border-right: 1px solid var(--bordure); backdrop-filter: blur(14px);
 }
 [data-testid="stSidebar"] [role="radiogroup"] { gap: 4px; }
@@ -108,7 +117,7 @@ h1, h2, h3, h4, h5, h6, p, label, li, span { color: var(--texte); }
     transform: translateX(4px);
 }
 [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
-    background: linear-gradient(135deg, rgba(var(--rgb),.35), rgba(34,211,238,.18));
+    background: linear-gradient(135deg, rgba(var(--rgb),.28), rgba(139,226,212,.10));
     border-color: rgba(var(--rgb),.6); box-shadow: 0 0 22px rgba(var(--rgb),.25);
 }
 [data-testid="stSidebar"] [role="radiogroup"] label > div:first-child { display: none; }
@@ -123,31 +132,31 @@ input:focus, textarea:focus, [data-baseweb="select"] > div:focus-within {
 }
 
 .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
-    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff;
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #08201F;
     border: none; border-radius: 14px; font-weight: 600; padding: .6rem 1.4rem;
     box-shadow: 0 8px 26px rgba(var(--rgb),.38); transition: all .25s ease;
 }
 .stButton > button:hover, .stDownloadButton > button:hover {
     transform: translateY(-3px) scale(1.02); filter: brightness(1.12);
-    box-shadow: 0 14px 34px rgba(var(--rgb),.55); color: #fff;
+    box-shadow: 0 14px 34px rgba(var(--rgb),.32); color: #08201F;
 }
 .stButton > button:active { transform: translateY(0) scale(.99); }
 
 [data-testid="stMetric"] {
-    background: linear-gradient(145deg, rgba(255,255,255,.07), rgba(255,255,255,.02));
+    background: linear-gradient(145deg, #16343D, #102A33);
     border: 1px solid var(--bordure); border-radius: 18px; padding: 18px;
     backdrop-filter: blur(10px); transition: all .25s ease;
 }
 [data-testid="stMetric"]:hover { transform: translateY(-3px); border-color: rgba(var(--rgb),.55);
     box-shadow: 0 12px 30px rgba(var(--rgb),.2); }
-[data-testid="stMetricValue"] { font-family: 'Space Grotesk'; font-weight: 700;
-    background: linear-gradient(90deg, var(--accent2), var(--accent));
+[data-testid="stMetricValue"] { font-family: 'Space Grotesk', Inter, 'Segoe UI', sans-serif; font-weight: 700;
+    background: linear-gradient(90deg, #8BE2D4, #35C6B0);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
 [data-testid="stMetricLabel"] { color: var(--doux); }
 
 .stTabs [data-baseweb="tab-list"] { gap: 6px; border-bottom: 1px solid var(--bordure); }
 .stTabs [data-baseweb="tab"] { font-weight: 600; border-radius: 12px 12px 0 0; padding: 10px 16px; }
-.stTabs [aria-selected="true"] { color: var(--accent2) !important; background: rgba(var(--rgb),.12); }
+.stTabs [aria-selected="true"] { color: #8BE2D4 !important; background: rgba(var(--rgb),.12); }
 .stTabs [data-baseweb="tab-highlight"] { background: linear-gradient(90deg, var(--accent), var(--accent2)); height: 3px; }
 
 [data-testid="stDataFrame"] { border: 1px solid var(--bordure); border-radius: 14px; overflow: hidden; }
@@ -158,19 +167,19 @@ input:focus, textarea:focus, [data-baseweb="select"] > div:focus-within {
 [data-testid="stAlert"] { border-radius: 14px; border: 1px solid var(--bordure); }
 hr { border-color: var(--bordure); }
 
-.titre-page { font-family: 'Space Grotesk'; font-size: 2.2rem; font-weight: 700;
-    background: linear-gradient(90deg, #fff, var(--accent2) 60%, var(--accent));
+.titre-page { font-family: 'Space Grotesk', Inter, 'Segoe UI', sans-serif; font-size: 2.2rem; font-weight: 700;
+    background: linear-gradient(90deg, #F9FAFB, #8BE2D4 60%, #35C6B0);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
 .sous-titre { color: var(--doux); margin-bottom: 24px; }
 
 .hero {
     position: relative; overflow: hidden; border-radius: 28px; padding: 56px 44px; margin-bottom: 30px;
-    background: linear-gradient(120deg, #6D28D9, #8B5CF6, #22D3EE, #8B5CF6);
-    background-size: 300% 300%; animation: flux 10s ease infinite;
-    box-shadow: 0 28px 80px rgba(var(--rgb),.45);
+    background: linear-gradient(120deg, #102A33, #16343D 55%, #1B4148);
+    background-size: 100% 100%; animation: none;
+    box-shadow: 0 28px 80px rgba(0,0,0,.28);
 }
 .hero::after { content: ""; position: absolute; width: 420px; height: 420px; right: -120px; top: -160px;
-    background: radial-gradient(circle, rgba(255,255,255,.28), transparent 65%); border-radius: 50%; }
+    background: radial-gradient(circle, rgba(53,198,176,.24), transparent 65%); border-radius: 50%; }
 @keyframes flux { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
 .hero h1 { color: #fff; font-size: 3.4rem; font-weight: 700; margin: 0; }
 .hero p { color: rgba(255,255,255,.93); font-size: 1.2rem; margin: 12px 0 18px; max-width: 640px; }
@@ -178,8 +187,10 @@ hr { border-color: var(--bordure); }
     background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.35);
     color: #fff; font-size: .85rem; font-weight: 600; backdrop-filter: blur(6px); }
 
+.carte-lien { display: block; height: 100%; color: inherit !important; text-decoration: none !important; }
+.carte-lien:hover { color: inherit !important; text-decoration: none !important; }
 .carte {
-    background: linear-gradient(145deg, rgba(255,255,255,.07), rgba(255,255,255,.02));
+    background: linear-gradient(145deg, #16343D, #102A33);
     border: 1px solid var(--bordure); border-radius: 20px; padding: 24px; height: 100%;
     transition: all .3s ease; backdrop-filter: blur(10px);
 }
@@ -187,6 +198,31 @@ hr { border-color: var(--bordure); }
     box-shadow: 0 16px 44px rgba(var(--rgb),.3); }
 .carte h3 { margin: 0 0 8px; font-size: 1.15rem; }
 .carte p { margin: 0; color: var(--doux); font-size: .93rem; line-height: 1.5; }
+
+/* Finition premium : hiérarchie, lisibilité et adaptation mobile */
+.block-container { padding-left: clamp(1rem, 4vw, 3rem); padding-right: clamp(1rem, 4vw, 3rem); }
+[data-testid="stSidebar"] { box-shadow: 18px 0 50px rgba(0,0,0,.18); }
+[data-testid="stSidebar"] h2 { font-size: 1.15rem; letter-spacing: -.03em; }
+[data-testid="stSidebar"] hr { margin: 1.1rem 0; }
+[data-testid="stMetric"] { min-height: 118px; display: flex; flex-direction: column; justify-content: center; }
+[data-testid="stMetricLabel"] p { font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; }
+[data-testid="stDataFrame"] { box-shadow: 0 14px 36px rgba(0,0,0,.14); }
+[data-testid="stPlotlyChart"] { box-shadow: 0 14px 36px rgba(0,0,0,.12); }
+.stTabs [data-baseweb="tab"] { transition: color .2s ease, background .2s ease; }
+.stButton > button:focus-visible, .stDownloadButton > button:focus-visible { outline: 3px solid rgba(53,198,176,.9); outline-offset: 3px; }
+.hero { border: 1px solid rgba(53,198,176,.42); }
+.carte { min-height: 132px; }
+@media (max-width: 760px) {
+  .block-container { padding-top: 1.1rem; }
+  .hero { border-radius: 20px; padding: 34px 24px; }
+  .hero h1 { font-size: clamp(2rem, 10vw, 3rem); }
+  .hero p { font-size: 1rem; }
+  .titre-page { font-size: 1.8rem; }
+  [data-testid="stMetric"] { min-height: 96px; padding: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -194,40 +230,74 @@ hr { border-color: var(--bordure); }
 # =====================================================
 # OUTILS GÉNÉRAUX
 # =====================================================
-PALETTE = ["#8B5CF6", "#22D3EE", "#F472B6", "#FBBF24", "#34D399", "#60A5FA", "#FB923C"]
+PALETTE = ["#35C6B0", "#5B9BD5", "#F28C72", "#8CBF88", "#A68BE0", "#E0B866", "#D979A4"]
+MAX_CHART_POINTS = 5000
+N_JOBS = max(1, min(4, (os.cpu_count() or 2) - 1))
 
 
 def show(fig):
+    # Réduit les séries longues avant sérialisation et affichage Plotly.
+    for trace in fig.data:
+        if getattr(trace, "type", "") not in ("scatter", "scattergl"):
+            continue
+        x, y = getattr(trace, "x", None), getattr(trace, "y", None)
+        if x is None or y is None or len(x) != len(y) or len(x) <= MAX_CHART_POINTS:
+            continue
+        idx = np.linspace(0, len(x) - 1, MAX_CHART_POINTS, dtype=int)
+        for attr in ("x", "y", "text", "customdata", "ids"):
+            values = getattr(trace, attr, None)
+            if values is not None and hasattr(values, "__len__") and len(values) == len(x):
+                setattr(trace, attr, np.asarray(values)[idx])
+        marker = getattr(trace, "marker", None)
+        if marker is not None:
+            for attr in ("color", "size", "opacity", "symbol"):
+                values = getattr(marker, attr, None)
+                if isinstance(values, (list, tuple, np.ndarray)) and len(values) == len(x):
+                    setattr(marker, attr, np.asarray(values)[idx])
     fig.update_layout(
         template="plotly_dark", colorway=PALETTE,
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(family="Inter", color="#EEF2FF"),
-        title_font=dict(family="Space Grotesk", size=18),
+        font=dict(family="Inter, Segoe UI, Arial, sans-serif", color="#F4F6FA"),
+        title_font=dict(family="Space Grotesk, Inter, Segoe UI, sans-serif", size=18),
         margin=dict(l=10, r=10, t=55, b=10),
         legend=dict(bgcolor="rgba(0,0,0,0)"),
-        hoverlabel=dict(bgcolor="#0F0A2A", font_size=13),
+        hoverlabel=dict(bgcolor="#16343D", font_size=13),
     )
     fig.update_xaxes(gridcolor="rgba(255,255,255,.06)", zerolinecolor="rgba(255,255,255,.12)")
     fig.update_yaxes(gridcolor="rgba(255,255,255,.06)", zerolinecolor="rgba(255,255,255,.12)")
     st.session_state["_n_graph"] = st.session_state.get("_n_graph", 0) + 1
     st.plotly_chart(fig, key=f"graph_{st.session_state['_n_graph']}")
 
-def entete(titre, sous_titre=""):
-    st.markdown(f'<div class="titre-page">{titre}</div>'
+def entete(titre, sous_titre="", guide=""):
+    st.markdown(f'<h1 class="titre-page">{titre}</h1>'
                 f'<div class="sous-titre">{sous_titre}</div>', unsafe_allow_html=True)
+    if guide:
+        st.caption(f"💡 {guide}")
 
 
 def hyp(h0, h1):
     st.markdown(f"**H0 :** {h0}  \n**H1 :** {h1}")
 
 
+def afficher_p(p):
+    """Formate une p-valeur sans l’arrondir artificiellement à zéro."""
+    if not np.isfinite(p):
+        return "Non calculable"
+    if p < 0.0001:
+        return "< 0,0001"
+    return f"{p:.4f}".replace(".", ",")
+
+
 def verdict(p, alpha, sig="", nonsig=""):
-    if p < alpha:
-        st.success(f"p = {p:.4f} < {alpha} → on **rejette H0**. {sig}")
+    if not np.isfinite(p):
+        st.warning("Le test n’a pas produit de résultat interprétable. Vérifiez le nombre de valeurs et leur variabilité.")
+    elif p < alpha:
+        st.success(f"Résultat statistiquement significatif (p = {p:.4g} < α = {alpha:g}). {sig}")
     else:
-        st.info(f"p = {p:.4f} ≥ {alpha} → on **ne rejette pas H0**. {nonsig}")
+        st.info(f"Résultat non significatif (p = {p:.4g} ≥ α = {alpha:g}). {nonsig}")
 
 
+@st.cache_data(show_spinner=False, max_entries=2)
 def types_colonnes(d):
     quanti = d.select_dtypes(include="number").columns.tolist()
     dates = d.select_dtypes(include=["datetime", "datetimetz"]).columns.tolist()
@@ -235,12 +305,114 @@ def types_colonnes(d):
     return quanti, quali, dates
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=2)
 def lire(contenu, nom, sep, enc, feuille):
+    """Charge les formats tabulaires courants et met en cache le résultat."""
     if nom.lower().endswith(".csv"):
-        return pd.read_csv(io.BytesIO(contenu), sep=sep, encoding=enc)
+        if sep in (None, "Automatique"):
+            extrait = contenu[:65536].decode(enc, errors="replace")
+            try:
+                separateur = csv.Sniffer().sniff(extrait, delimiters=",;\t|").delimiter
+                return pd.read_csv(io.BytesIO(contenu), sep=separateur,
+                                   encoding=enc, low_memory=False)
+            except csv.Error:
+                return pd.read_csv(io.BytesIO(contenu), sep=None, engine="python",
+                                   encoding=enc)
+        return pd.read_csv(io.BytesIO(contenu), sep=sep, encoding=enc, low_memory=False)
     return pd.read_excel(io.BytesIO(contenu), sheet_name=feuille)
 
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def noms_feuilles_excel(contenu):
+    return pd.ExcelFile(io.BytesIO(contenu)).sheet_names
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def normaliser_donnees(d):
+    """Uniformise les en-têtes et remplace les infinis par des valeurs manquantes."""
+    if d.empty or d.shape[1] == 0:
+        raise ValueError("Le fichier ne contient aucune ligne ou colonne exploitable.")
+    d = d.copy()
+    noms, utilises = [], set()
+    for i, nom in enumerate(d.columns, start=1):
+        base = str(nom).strip() or f"Colonne {i}"
+        candidat, suffixe = base, 2
+        while candidat in utilises:
+            candidat = f"{base}_{suffixe}"
+            suffixe += 1
+        noms.append(candidat)
+        utilises.add(candidat)
+    d.columns = noms
+    numeriques = d.select_dtypes(include="number").columns
+    if len(numeriques):
+        d[numeriques] = d[numeriques].replace([np.inf, -np.inf], np.nan)
+    return d
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def csv_bytes(d):
+    return d.to_csv(index=False).encode("utf-8-sig")
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def excel_bytes(d):
+    tampon = io.BytesIO()
+    d.to_excel(tampon, index=False)
+    return tampon.getvalue()
+
+
+@st.cache_data(show_spinner=False, max_entries=3)
+def standardiser(X):
+    return StandardScaler().fit_transform(X)
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def kmeans_profiles(X, kmax):
+    ks, inertie, silhouette = [], [], []
+    for k in range(2, kmax + 1):
+        model = KMeans(k, n_init=5, random_state=0).fit(X)
+        ks.append(k)
+        inertie.append(model.inertia_)
+        silhouette.append(silhouette_score(
+            X, model.labels_, sample_size=min(1200, len(X)), random_state=0
+        ))
+    return ks, inertie, silhouette
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def gmm_bic_profile(X, kmax):
+    return [GaussianMixture(k, random_state=0).fit(X).bic(X)
+            for k in range(1, kmax + 1)]
+
+@st.cache_data(show_spinner=False, max_entries=2)
+@st.cache_data(show_spinner=False, max_entries=2)
+def column_profile(d):
+    return pd.DataFrame({
+        "Type": d.dtypes.astype(str),
+        "Non nuls": d.notna().sum(),
+        "Manquants": d.isna().sum(),
+        "% manquants": (d.isna().mean() * 100).round(2),
+        "Valeurs uniques": d.nunique(),
+    })
+
+def quality_summary(d):
+    missing = int(d.isna().sum().sum())
+    return {
+        "manquantes": missing,
+        "doublons": int(d.duplicated().sum()),
+        "completude": 100 * (1 - d.isna().mean().mean()),
+        "memoire_mo": d.memory_usage(deep=True).sum() / 1e6,
+    }
+
+
+@st.cache_data(show_spinner=False, max_entries=3)
+def correlation_matrix(d, method="pearson"):
+    return d.corr(method=method)
+
+
+@st.cache_data(show_spinner=False, max_entries=3)
+def numeric_summary(d):
+    return d.describe().T
 
 def cramer_v(table):
     chi2 = chi2_contingency(table, correction=False)[0]
@@ -249,17 +421,23 @@ def cramer_v(table):
 
 
 def force_cramer(v):
+    if not np.isfinite(v):
+        return "non calculable"
     return ("négligeable" if v < .1 else "faible" if v < .3 else
             "modérée" if v < .5 else "forte")
 
 
 def force_cohen(d):
+    if not np.isfinite(d):
+        return "non calculable"
     d = abs(d)
     return ("négligeable" if d < .2 else "petit" if d < .5 else
             "moyen" if d < .8 else "grand")
 
 
 def force_corr(r):
+    if not np.isfinite(r):
+        return "non calculable"
     r = abs(r)
     return "Très faible" if r < .2 else "Faible" if r < .4 else \
            "Modérée" if r < .7 else "Forte" if r < .9 else "Très forte"
@@ -324,8 +502,8 @@ REG = {
     "Lasso": Lasso(max_iter=10000),
     "ElasticNet": ElasticNet(max_iter=10000),
     "Arbre de décision": DecisionTreeRegressor(random_state=42),
-    "Random Forest": RandomForestRegressor(n_estimators=200, random_state=42),
-    "Extra Trees": ExtraTreesRegressor(n_estimators=200, random_state=42),
+    "Random Forest": RandomForestRegressor(n_estimators=120, random_state=42),
+    "Extra Trees": ExtraTreesRegressor(n_estimators=120, random_state=42),
     "Gradient Boosting": GradientBoostingRegressor(random_state=42),
     "HistGradientBoosting": HistGradientBoostingRegressor(random_state=42),
     "AdaBoost": AdaBoostRegressor(random_state=42),
@@ -337,8 +515,8 @@ CLF = {
     "Régression logistique": LogisticRegression(max_iter=3000),
     "LDA": LinearDiscriminantAnalysis(),
     "Arbre de décision": DecisionTreeClassifier(random_state=0),
-    "Random Forest": RandomForestClassifier(n_estimators=200, random_state=0),
-    "Extra Trees": ExtraTreesClassifier(n_estimators=200, random_state=0),
+    "Random Forest": RandomForestClassifier(n_estimators=120, random_state=0),
+    "Extra Trees": ExtraTreesClassifier(n_estimators=120, random_state=0),
     "Gradient Boosting": GradientBoostingClassifier(random_state=0),
     "HistGradientBoosting": HistGradientBoostingClassifier(random_state=0),
     "AdaBoost": AdaBoostClassifier(random_state=0),
@@ -347,6 +525,7 @@ CLF = {
     "Naive Bayes": GaussianNB(),
     "Réseau de neurones (MLP)": MLPClassifier(max_iter=500, random_state=0),
 }
+DENSE_MODELS = {"Gradient Boosting", "HistGradientBoosting", "LDA", "Naive Bayes"}
 ARBRES = {"max_depth": [None, 3, 5, 10, 20], "min_samples_leaf": [1, 3, 5, 10]}
 GRILLES = {
     "Ridge": {"alpha": [0.01, 0.1, 1, 10, 100]},
@@ -371,7 +550,7 @@ GRILLES = {
 }
 
 
-def preprocesseur(num, cat):
+def preprocesseur(num, cat, dense=False):
     blocs = []
     if num:
         blocs.append(("num", Pipeline([("imp", SimpleImputer(strategy="median")),
@@ -380,35 +559,55 @@ def preprocesseur(num, cat):
         blocs.append(("cat", Pipeline([
             ("imp", SimpleImputer(strategy="most_frequent")),
             ("oh", OneHotEncoder(handle_unknown="infrequent_if_exist",
-                                 max_categories=30, sparse_output=False))]), cat))
-    return ColumnTransformer(blocs)
+                                 max_categories=30, sparse_output=not dense))]), cat))
+    return ColumnTransformer(blocs, sparse_threshold=0.0 if dense else 1.0)
 
 
 # =====================================================
 # BARRE LATÉRALE : NAVIGATION ET IMPORT
 # =====================================================
 P_ACC, P_DON, P_PRE, P_DASH, P_EXP, P_TEST, P_REG, P_SUP, P_NSUP, P_AIDE, P_EXPORT = (
-    "🏠 Accueil", "🗂️ Données", "🧹 Préparation", "📈 Tableau de bord",
-    "🔍 Exploration", "🧪 Tests d'hypothèses", "📐 Régression statistique",
-    "🤖 Modèles supervisés", "🧩 Non supervisé", "❓ Aide", "📤 Export")
+    "🏠 Accueil", "📂 Données", "🧹 Préparation", "📊 Tableau de bord",
+    "🔎 Exploration", "🧪 Tests statistiques", "📉 Régression",
+    "🤖 Modèles supervisés", "🧭 Analyse non supervisée", "📚 Aide", "💾 Export")
 PAGES = [P_ACC, P_DON, P_PRE, P_DASH, P_EXP, P_TEST, P_REG, P_SUP, P_NSUP, P_AIDE, P_EXPORT]
-
+ROUTES_CARTES = {
+    "donnees": P_DON, "preparation": P_PRE, "tableau-de-bord": P_DASH,
+    "exploration": P_EXP, "tests-statistiques": P_TEST, "regression": P_REG,
+    "modeles-supervises": P_SUP, "analyse-non-supervisee": P_NSUP,
+    "aide": P_AIDE, "export": P_EXPORT,
+}
+page_demandee = st.query_params.get("page")
+if page_demandee in ROUTES_CARTES:
+    st.session_state["navigation_page"] = ROUTES_CARTES[page_demandee]
+    del st.query_params["page"]
 EXEMPLES = {"Iris (fleurs)": px.data.iris, "Tips (pourboires)": px.data.tips,
             "Gapminder (pays)": px.data.gapminder}
 
 with st.sidebar:
     st.markdown("## 📊 DataLab Pro")
-    page = st.radio("Navigation", PAGES, label_visibility="collapsed")
+    page = st.radio("Choisir un onglet", PAGES, key="navigation_page", label_visibility="collapsed")
+    st.caption("Parcours conseillé : Données → Préparation → Exploration → Analyse → Export.")
+    st.markdown("### ♿ Accessibilité")
+    contraste_renforce = st.checkbox("Contraste renforcé", key="contraste_renforce")
+    texte_agrandi = st.checkbox("Texte agrandi", key="texte_agrandi")
+    if contraste_renforce or texte_agrandi:
+        css_accessible = "<style>"
+        if contraste_renforce:
+            css_accessible += ":root { --doux: rgba(255,255,255,.96); --bordure: rgba(255,255,255,.30); }"
+        if texte_agrandi:
+            css_accessible += '[data-testid="stAppViewContainer"] p, [data-testid="stAppViewContainer"] label, [data-testid="stAppViewContainer"] li { font-size: 1.08rem !important; line-height: 1.55 !important; }'
+        st.markdown(css_accessible + "</style>", unsafe_allow_html=True)
     st.divider()
-    st.markdown("### Importer des données")
-    source = st.radio("Source", ["Chemin du fichier", "Parcourir", "Exemple"])
-    sep = st.selectbox("Séparateur (CSV)", [",", ";", "\t", "|"])
-    enc = st.selectbox("Encodage (CSV)", ["utf-8", "latin-1"])
+    st.markdown("### 📥 Importer des données")
+    source = st.radio("Source", ["Parcourir", "Exemple", "Chemin du fichier"])
+    sep = st.selectbox("Séparateur (CSV)", ["Automatique", ",", ";", "\t", "|"])
+    enc = st.selectbox("Encodage (CSV)", ["utf-8-sig", "utf-8", "latin-1"])
 
     contenu, nom, feuille = None, None, 0
     if source == "Chemin du fichier":
         chemin = st.text_input("Chemin complet du fichier",
-                               placeholder=r"C:\Users\hp\Documents\Semestre 3\data.csv")
+                               placeholder="Exemple : chemin/vers/votre_fichier.csv")
         chemin = chemin.strip().strip('"')
         if chemin:
             try:
@@ -425,7 +624,8 @@ with st.sidebar:
         choix_ex = st.selectbox("Jeu de données", list(EXEMPLES))
         cle = f"exemple|{choix_ex}"
         if st.session_state.get("cle") != cle:
-            st.session_state.df = EXEMPLES[choix_ex]()
+            st.session_state.pop("res", None)
+            st.session_state.df = normaliser_donnees(EXEMPLES[choix_ex]())
             st.session_state.original = st.session_state.df.copy()
             st.session_state.cle = cle
             st.session_state.pop("res", None)
@@ -434,13 +634,14 @@ with st.sidebar:
         if nom.lower().endswith((".xlsx", ".xls")):
             try:
                 feuille = st.selectbox("Feuille Excel",
-                                       pd.ExcelFile(io.BytesIO(contenu)).sheet_names)
+                                       noms_feuilles_excel(contenu))
             except Exception:
                 feuille = 0
-        cle = f"{nom}|{sep}|{enc}|{feuille}|{len(contenu)}"
+        cle = f"{nom}|{sep}|{enc}|{feuille}|{hashlib.sha256(contenu).hexdigest()[:16]}"
         if st.session_state.get("cle") != cle:
             try:
-                st.session_state.df = lire(contenu, nom, sep, enc, feuille)
+                st.session_state.pop("res", None)
+                st.session_state.df = normaliser_donnees(lire(contenu, nom, sep, enc, feuille))
                 st.session_state.original = st.session_state.df.copy()
                 st.session_state.cle = cle
                 st.session_state.pop("res", None)
@@ -453,8 +654,7 @@ with st.sidebar:
 df = st.session_state.get("df")
 
 if df is None and page not in (P_ACC, P_AIDE):
-    st.info("👈 Importe d'abord des données dans la barre latérale "
-            "(ou choisis « Exemple » pour tester).")
+    st.info("👈 Importez un fichier dans la barre latérale ou choisissez un jeu d’exemple pour commencer l’analyse.")
     st.stop()
 
 if df is not None:
@@ -468,78 +668,98 @@ if df is not None:
 if page == P_ACC:
     st.markdown("""
     <div class="hero"><h1>📊 DataLab Pro</h1>
-    <p>Importe, nettoie, explore, teste , analyse et modélise tes données,
-    sans écrire une seule ligne de code.</p></div>""", unsafe_allow_html=True)
+    <p>Importez, préparez et explorez vos données. Réalisez des analyses statistiques et créez des modèles de prédiction, sans écrire de code.</p></div>""", unsafe_allow_html=True)
     cartes = [
-        ("🗂️ Données", "Importe un CSV ou Excel, ou teste, ou Analyse avec un dataset d'exemple."),
-        ("🧹 Préparation", "valeurs manquantes, doublons, aberrantes, transformations, encodage."),
-        ("📈 Tableau de bord", "Vue d'ensemble automatique et alertes sur la qualité."),
-        ("🔍 Exploration", "Statistiques, Corrélations et 13 graphiques interactifs."),
-        ("🧪 Tests d'hypothèses", "Normalité, t, Mann-Whitney, ANOVA, khi-deux, Friedman…"),
-        ("📐 Régression statistique", "OLS et logistique avec p-values, VIF, diagnostics."),
-        ("🤖 Modèles supervisés", "13 modèles, validation croisée, optimisation, sur/sous-apprentissage."),
-        ("🧩 Non supervisé", "K-Means, CAH, DBSCAN, GMM, ACP, détection d'anomalies."),
-        ("❓ Aide", "Glossaire et guide pour comprendre les résultats."),
+        ("📂 Données", "Importez un fichier CSV ou Excel, ou explorez un jeu de données d’exemple.", "donnees"),
+        ("🧹 Préparation", "Nettoyez les données, traitez les valeurs manquantes et transformez les colonnes.", "preparation"),
+        ("📊 Tableau de bord", "Consultez les indicateurs clés et les alertes sur la qualité des données.", "tableau-de-bord"),
+        ("🔎 Exploration", "Étudiez les statistiques, les liens entre variables et les graphiques.", "exploration"),
+        ("🧪 Tests statistiques", "Vérifiez des hypothèses avec des tests adaptés à vos données.", "tests-statistiques"),
+        ("📉 Régression", "Mesurez et interprétez les relations entre variables.", "regression"),
+        ("🤖 Modèles supervisés", "Entraînez des modèles pour prédire une catégorie ou une valeur.", "modeles-supervises"),
+        ("🧭 Analyse non supervisée", "Repérez des groupes, réduisez les dimensions et détectez des anomalies.", "analyse-non-supervisee"),
+        ("📚 Aide", "Retrouvez le glossaire et les étapes conseillées pour analyser vos données.", "aide"),
+        ("💾 Export", "Téléchargez les données préparées et les résultats de vos analyses.", "export"),
     ]
     for i in range(0, len(cartes), 3):
         cols = st.columns(3)
-        for c, (t, d_) in zip(cols, cartes[i:i + 3]):
-            c.markdown(f'<div class="carte"><h3>{t}</h3><p>{d_}</p></div>',
-                       unsafe_allow_html=True)
+        for c, (t, d_, route) in zip(cols, cartes[i:i + 3]):
+            c.html(
+                f'<a class="carte-lien" href="?page={route}" aria-label="Accéder à {t}">'
+                f'<div class="carte"><h3>{t}</h3><p>{d_}</p></div></a>'
+            )
         st.write("")
     if df is None:
-        st.info("👈 Commence par importer des données dans la barre latérale.")
+        st.info("👈 Commencez par importer des données dans la barre latérale.")
     else:
-        st.success("Données chargées avec succès. Choisisez une page dans le menu.")
+        st.success("Données chargées avec succès. Choisissez une page dans le menu.")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Lignes", f"{df.shape[0]:,}")
         c2.metric("Colonnes", df.shape[1])
         c3.metric("Quantitatives", len(quanti))
         c4.metric("Qualitatives", len(quali))
 
+    annee = datetime.now().year
+    st.markdown(
+        f"""
+        <style>
+        .dl-footer {{
+            position: relative; display: flex; align-items: center; justify-content: space-between;
+            flex-wrap: wrap; gap: 1.15rem; margin-top: 3.25rem; padding: 1.35rem 1.6rem;
+            overflow: hidden; border: 1px solid rgba(53,198,176,.42); border-radius: 18px;
+            background: linear-gradient(125deg, #102A33, #16343D);
+            box-shadow: 0 14px 38px rgba(0,0,0,.18);
+        }}
+        .dl-footer::before {{ content: ""; position: absolute; inset: 0 0 auto; height: 2px;
+            background: linear-gradient(90deg, #35C6B0, #8BE2D4); }}
+        .dl-footer-brand {{ display: flex; align-items: center; gap: .8rem; }}
+        .dl-footer-mark {{ display: grid; place-items: center; width: 42px; height: 42px;
+            border-radius: 13px; color: #08201F; font-size: 1.2rem;
+            background: linear-gradient(135deg, #8BE2D4, #35C6B0);
+            box-shadow: 0 6px 18px rgba(0,0,0,.25); }}
+        .dl-footer-name {{ color: #F9FAFB; font-weight: 700; letter-spacing: .01em; }}
+        .dl-footer-tagline {{ display: block; margin-top: .15rem; color: #B8C0CC; font-size: .78rem; }}
+        .dl-footer-credit {{ color: #CBD2DC; font-size: .82rem; line-height: 1.6; }}
+        .dl-footer-credit strong {{ display: block; color: #fff; font-size: .95rem; }}
+        .dl-footer-mail {{ display: inline-flex; align-items: center; gap: .5rem; padding: .62rem .9rem;
+            border: 1px solid rgba(53,198,176,.52); border-radius: 999px;
+            background: #173842; color: #A6F0E4 !important;
+            font-size: .83rem; font-weight: 600; text-decoration: none !important;
+            transition: background .2s ease, border-color .2s ease; }}
+        .dl-footer-mail:hover {{ background: #35C6B0; border-color: #35C6B0; color: #08201F !important; }}
+        .dl-footer-copy {{ color: #CBD2DC; font-size: .78rem; text-align: right; line-height: 1.6; }}
+        .dl-footer-copy span {{ color: #AAB4C2; }}
+        @media (max-width: 700px) {{ .dl-footer {{ align-items: flex-start; flex-direction: column; }}
+            .dl-footer-copy {{ text-align: left; }} }}
+        </style>
+        <div class="dl-footer">
+            <div class="dl-footer-brand">
+                <span class="dl-footer-mark">✦</span>
+                <div><span class="dl-footer-name">DataLab Pro</span>
+                    <span class="dl-footer-tagline">L’analyse des données, en toute simplicité</span></div>
+            </div>
+            <div class="dl-footer-credit">Conçu et développé par<strong>THE KING</strong></div>
+            <a class="dl-footer-mail" href="mailto:mamadoukone9678@gmail.com">✉&nbsp; mamadoukone9678@gmail.com</a>
+            <div class="dl-footer-copy">© {annee} DataLab Pro<br><span>Tous droits réservés</span></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 # =====================================================
 # DONNÉES
 # =====================================================
 elif page == P_DON:
-    entete("🗂️ Données", "Vue d'ensemble de ton jeu de données")
+    entete("📂 Données", "Comprendre la structure de votre fichier",
+           "Vérifiez les dimensions, les types de colonnes, les valeurs manquantes et les doublons avant l’analyse.")
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Lignes", f"{df.shape[0]:,}")
     c2.metric("Colonnes", df.shape[1])
-    c3.metric("Valeurs manquantes", int(df.isna().sum().sum()))
-    c4.metric("Doublons", int(df.duplicated().sum()))
+    c3.metric("Valeurs manquantes", quality_summary(df)["manquantes"])
+    c4.metric("Doublons", quality_summary(df)["doublons"])
     nb = st.slider("Lignes à afficher", 5, 100, 10)
     st.dataframe(df.head(nb))
-
-    # Suppression réversible des observations du jeu de données en mémoire.
-    st.markdown("#### Supprimer une ou plusieurs observations")
-    st.caption("La suppression modifie le jeu de données actif dans l'application. Le fichier source sur ton ordinateur n'est pas modifié.")
-    if len(df) > 0:
-        index_lignes = df.index.tolist()
-        selection = st.multiselect(
-            "Sélectionne les index des lignes à supprimer",
-            options=index_lignes,
-            format_func=lambda valeur: f"Ligne {valeur}"
-        )
-        confirmer = st.checkbox("Je confirme la suppression des lignes sélectionnées", key="confirmer_suppression_lignes")
-        if st.button("🗑️ Supprimer les lignes sélectionnées", disabled=(not selection or not confirmer)):
-            st.session_state.df_avant_suppression = st.session_state.df.copy(deep=True)
-            st.session_state.df = st.session_state.df.drop(index=selection).copy()
-            st.session_state.pop("res", None)
-            st.success(f"{len(selection)} ligne(s) supprimée(s) du jeu de données actif.")
-            st.rerun()
-    if st.session_state.get("df_avant_suppression") is not None:
-        if st.button("↩️ Annuler la dernière suppression"):
-            st.session_state.df = st.session_state.df_avant_suppression.copy(deep=True)
-            st.session_state.df_avant_suppression = None
-            st.session_state.pop("res", None)
-            st.success("La dernière suppression a été annulée.")
-            st.rerun()
-
-    st.markdown("#### Structure des colonnes")
-    st.dataframe(pd.DataFrame({
-        "Type": df.dtypes.astype(str), "Non nuls": df.notna().sum(),
-        "Manquants ": df.isna().sum(), "% manquants": (df.isna().mean() * 100).round(2),
-        "Valeurs uniques": df.nunique()}))
+    st.markdown("#### La structure des colonnes")
+    st.dataframe(column_profile(df))
     manq = df.isna().sum()
     manq = manq[manq > 0]
     if len(manq):
@@ -550,22 +770,26 @@ elif page == P_DON:
 # PRÉPARATION
 # =====================================================
 elif page == P_PRE:
-    entete("🧹 Préparation", "Nettoyage et transformation des données importées")
-    t1, t2, t3, t4 = st.tabs(["Colonnes et lignes", "Valeurs manquantes",
-                              "Doublons et aberrantes", "Transformations"])
+    entete("🧹 Préparation", "Nettoyer et transformer vos données",
+           "Les opérations effectuées ici modifient le jeu de données utilisé dans les autres onglets.")
+    t1, t2, t3, t4 = st.tabs(["🧱 Colonnes et lignes", "🩹 Valeurs manquantes",
+                              "🔁 Doublons et valeurs atypiques", "⚙️ Transformations"])
 
     with t1:
         c1, c2 = st.columns(2)
         with c1:
-            st.markdown("**Changer le type d'une colonne que vous souhaitez**")
+            st.markdown("**Modifier le type d’une colonne**")
             col = st.selectbox("Colonne", df.columns, key="tcol")
             nv = st.selectbox("Nouveau type", ["Numérique", "Texte/Catégorie", "Date"])
             if st.button("Convertir"):
                 if nv == "Numérique":
+                    st.session_state.pop("res", None)
                     st.session_state.df[col] = pd.to_numeric(df[col], errors="coerce")
                 elif nv == "Texte/Catégorie":
-                    st.session_state.df[col] = df[col].astype(str)
+                    st.session_state.pop("res", None)
+                    st.session_state.df[col] = df[col].astype("string")
                 else:
+                    st.session_state.pop("res", None)
                     st.session_state.df[col] = pd.to_datetime(df[col], errors="coerce")
                 st.rerun()
         with c2:
@@ -573,21 +797,53 @@ elif page == P_PRE:
             ancien = st.selectbox("Colonne", df.columns, key="rcol")
             nouveau = st.text_input("Nouveau nom")
             if st.button("Renommer") and nouveau:
+                st.session_state.pop("res", None)
                 st.session_state.df = df.rename(columns={ancien: nouveau})
                 st.rerun()
-        st.markdown("**Supprimer des colonnes qui ne vous plaissent pas**")
+        st.markdown("**Supprimer les colonnes inutiles**")
         a_suppr = st.multiselect("Colonnes à supprimer", df.columns)
         if st.button("Supprimer") and a_suppr:
+            st.session_state.pop("res", None)
             st.session_state.df = df.drop(columns=a_suppr)
             st.rerun()
         st.markdown("**Filtrer les lignes**")
-        cond = st.text_input("Condition", placeholder="age > 30 and sexe == 'F'")
-        if st.button("Appliquer le filtre") and cond:
-            try:
-                st.session_state.df = df.query(cond)
+        filtre_col = st.selectbox("Colonne à filtrer", df.columns, key="filter_col")
+        serie_filtre = df[filtre_col]
+        garder_manquants = st.checkbox("Conserver les valeurs manquantes", key="filter_na")
+        if filtre_col in quanti:
+            valeurs_num = serie_filtre.dropna()
+            if valeurs_num.empty:
+                masque = serie_filtre.isna()
+                st.info("Cette colonne ne contient aucune valeur numérique exploitable.")
+            else:
+                mini, maxi = float(valeurs_num.min()), float(valeurs_num.max())
+                if mini < maxi:
+                    intervalle = st.slider("Plage de valeurs", min_value=mini, max_value=maxi,
+                                           value=(mini, maxi), key=f"filter_range_{filtre_col}")
+                    masque = serie_filtre.between(intervalle[0], intervalle[1])
+                else:
+                    st.info("Toutes les valeurs non manquantes sont identiques.")
+                    masque = serie_filtre.notna()
+        else:
+            options = serie_filtre.dropna().astype(str).unique().tolist()
+            if len(options) <= 300:
+                selection = st.multiselect("Valeurs à conserver", options,
+                                           default=options, key=f"filter_values_{filtre_col}")
+                masque = serie_filtre.astype("string").isin(selection)
+            else:
+                st.caption(f"{len(options):,} modalités. Indique une valeur exacte pour filtrer.")
+                valeur_exacte = st.text_input("Valeur à conserver", key=f"filter_exact_value_{filtre_col}")
+                masque = serie_filtre.astype("string").eq(valeur_exacte)
+        if garder_manquants:
+            masque = masque | serie_filtre.isna()
+        if st.button("Appliquer le filtre"):
+            resultat_filtre = df.loc[masque].copy()
+            if resultat_filtre.empty:
+                st.warning("Aucune ligne ne correspond. Modifie tes critères et réessaie.")
+            else:
+                st.session_state.pop("res", None)
+                st.session_state.df = resultat_filtre
                 st.rerun()
-            except Exception as e:
-                st.error(f"Condition invalide : {e}")
 
     with t2:
         action = st.selectbox("Action", [
@@ -622,16 +878,18 @@ elif page == P_PRE:
                             d[c] = d[c].fillna(v)
                     else:
                         d[c] = d[c].fillna(valeur)
+            st.session_state.pop("res", None)
             st.session_state.df = d
             st.rerun()
 
     with t3:
-        st.write(f"Doublons détectés : **{int(df.duplicated().sum())}**")
+        st.write(f"Doublons détectés : **{quality_summary(df)['doublons']}**")
         if st.button("Supprimer les doublons"):
+            st.session_state.pop("res", None)
             st.session_state.df = df.drop_duplicates()
             st.rerun()
         st.divider()
-        st.markdown("**Valeurs aberrantes (méthode IQR)**")
+        st.markdown("**Valeurs atypiques (méthode de l’écart interquartile)**")
         if quanti:
             cols_o = st.multiselect("Variables", quanti, key="outp")
             k = st.number_input("Coefficient IQR", 1.0, 5.0, 1.5, 0.5)
@@ -655,6 +913,7 @@ elif page == P_PRE:
                             d = d[d[c].isna() | ((d[c] >= bas) & (d[c] <= haut))]
                         else:
                             d[c] = d[c].clip(bas, haut)
+                    st.session_state.pop("res", None)
                     st.session_state.df = d
                     st.rerun()
 
@@ -674,9 +933,11 @@ elif page == P_PRE:
                     elif t == "Racine carrée":
                         n = np.sqrt(s.where(s >= 0))
                     elif t.startswith("Standard"):
-                        n = (s - s.mean()) / s.std()
+                        ecart = s.std()
+                        n = (s - s.mean()) / ecart if ecart and pd.notna(ecart) else pd.Series(0.0, index=s.index)
                     else:
-                        n = (s - s.min()) / (s.max() - s.min())
+                        amplitude = s.max() - s.min()
+                        n = (s - s.min()) / amplitude if amplitude and pd.notna(amplitude) else pd.Series(0.0, index=s.index)
                     st.session_state.df[f"{col}_{t.split()[0].lower()}"] = n
                     st.rerun()
         with c2:
@@ -685,16 +946,19 @@ elif page == P_PRE:
                 col = st.selectbox("Variable", quanti, key="cutc")
                 nb = st.slider("Nombre de classes", 2, 10, 4)
                 if st.button("Créer les classes"):
-                    st.session_state.df[f"{col}_classes"] = pd.cut(df[col], bins=nb).astype(str)
+                    st.session_state.pop("res", None)
+                    st.session_state.df[f"{col}_classes"] = pd.cut(df[col], bins=nb, duplicates="drop").astype("string")
                     st.rerun()
         st.markdown("**Encodage one-hot (qualitatives → colonnes 0/1)**")
         if quali:
             cols_e = st.multiselect("Variables qualitatives", quali, key="ohe")
             if st.button("Encoder") and cols_e:
+                st.session_state.pop("res", None)
                 st.session_state.df = pd.get_dummies(df, columns=cols_e, dtype=int)
                 st.rerun()
     st.divider()
     if st.button("↩️ Revenir aux données d'origine"):
+        st.session_state.pop("res", None)
         st.session_state.df = st.session_state.original.copy()
         st.rerun()
 
@@ -702,14 +966,16 @@ elif page == P_PRE:
 # TABLEAU DE BORD
 # =====================================================
 elif page == P_DASH:
-    entete("📈 Tableau de bord", "Vue d'ensemble automatique de ton jeu de données")
-    complet = 100 * (1 - df.isna().mean().mean())
+    entete("📊 Tableau de bord", "Un résumé visuel de la qualité des données",
+           "Repérez rapidement les valeurs manquantes, les doublons, les distributions et les relations fortes.")
+    qualite = quality_summary(df)
+    complet = qualite["completude"]
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Lignes", f"{df.shape[0]:,}")
     c2.metric("Colonnes", df.shape[1])
     c3.metric("Complétude", f"{complet:.1f} %")
-    c4.metric("Doublons", int(df.duplicated().sum()))
-    c5.metric("Mémoire", f"{df.memory_usage(deep=True).sum() / 1e6:.2f} Mo")
+    c4.metric("Doublons", quality_summary(df)["doublons"])
+    c5.metric("Mémoire", f"{quality_summary(df)['memoire_mo']:.2f} Mo")
 
     # ---- Alertes automatiques ----
     st.markdown("#### 🔎 Diagnostic automatique")
@@ -738,14 +1004,14 @@ elif page == P_DASH:
             alertes.append(f"🆔 **{c}** a {df[c].nunique()} modalités : probablement un identifiant, "
                            "à exclure des modèles.")
     if len(quanti) >= 2:
-        cm = df[quanti].corr().abs()
+        cm = correlation_matrix(df[quanti]).abs()
         for i, a in enumerate(quanti):
             for b in quanti[i + 1:]:
                 if cm.loc[a, b] > .85:
                     alertes.append(f"🔗 **{a}** et **{b}** sont très corrélées "
                                    f"(|r| = {cm.loc[a, b]:.2f}) : risque de redondance (multicolinéarité).")
-    if df.duplicated().sum() > 0:
-        alertes.append(f"👯 {int(df.duplicated().sum())} lignes dupliquées.")
+    if quality_summary(df)["doublons"] > 0:
+        alertes.append(f"👯 {quality_summary(df)['doublons']} lignes dupliquées.")
     if alertes:
         for a in alertes[:25]:
             st.markdown(a)
@@ -771,21 +1037,21 @@ elif page == P_DASH:
             st.success("Aucune valeur manquante.")
 
     if quanti:
-        st.markdown("#### Distributions des variables quantitatives")
+        st.markdown("#### La distributions des variables quantitatives")
         choix = st.multiselect("Variables (max 9)", quanti, default=quanti[:6], key="dbq")[:9]
         if choix:
             nl = ceil(len(choix) / 3)
             fig = make_subplots(rows=nl, cols=3, subplot_titles=choix)
             for i, c in enumerate(choix):
                 fig.add_trace(go.Histogram(x=df[c], name=c, showlegend=False,
-                                           marker_color="#7C5CFF"),
+                                           marker_color="#35C6B0"),
                               row=i // 3 + 1, col=i % 3 + 1)
             fig.update_layout(height=280 * nl)
             show(fig)
 
     if len(quanti) >= 2:
-        st.markdown("#### Corrélations les plus fortes")
-        cm = df[quanti].corr()
+        st.markdown("#### Les corrélations les plus fortes")
+        cm = correlation_matrix(df[quanti])
         paires = [(a, b, cm.loc[a, b]) for i, a in enumerate(quanti) for b in quanti[i + 1:]]
         top = pd.DataFrame(paires, columns=["Var 1", "Var 2", "r"])
         top = top.reindex(top["r"].abs().sort_values(ascending=False).index).head(10)
@@ -800,7 +1066,7 @@ elif page == P_DASH:
                            title="Matrice de corrélation"))
 
     if quali:
-        st.markdown("#### Variables qualitatives")
+        st.markdown("#### Les variables qualitatives")
         cols = st.columns(2)
         for i, c in enumerate(quali[:4]):
             e = df[c].value_counts().head(8).reset_index()
@@ -811,7 +1077,7 @@ elif page == P_DASH:
 
     if quanti:
         st.markdown("#### Résumé statistique")
-        res = df[quanti].describe().T
+        res = numeric_summary(df[quanti])
         st.dataframe(res.round(3))
         st.download_button("⬇️ Télécharger le résumé pour vous s'en servir", res.round(3).to_csv().encode("utf-8"),
                            "resume.csv", "text/csv")
@@ -820,12 +1086,13 @@ elif page == P_DASH:
 # EXPLORATION
 # =====================================================
 elif page == P_EXP:
-    entete("🔍 Exploration", "Statistiques descriptives, corrélations et graphiques")
-    tabs = st.tabs(["Statistiques", "Qualitatives", "Corrélations", "Graphiques"])
+    entete("🔎 Exploration", "Décrire les variables et découvrir leurs relations",
+           "Choisissez une vue pour comparer les groupes, examiner les corrélations ou créer des graphiques.")
+    tabs = st.tabs(["📏 Statistiques", "🏷️ Variables qualitatives", "🔗 Corrélations", "📈 Graphiques"])
 
     with tabs[0]:
         if not quanti:
-            st.warning("Aucune variable quantitative.Il n'y a pas de variable quantitative dans ton dataset(jeu de donnéés)")
+            st.warning("Aucune variable quantitative n’est disponible dans ce jeu de données.")
         else:
             choix = st.multiselect("Variables", quanti, default=quanti)
             if choix:
@@ -860,7 +1127,7 @@ elif page == P_EXP:
 
     with tabs[1]:
         if not quali:
-            st.warning("Aucune variable qualitative.Il n'y a pas de variables qualitatives dans ton dataset(jeu de données)")
+            st.warning("Aucune variable qualitative n’est disponible dans ce jeu de données.")
         else:
             col = st.selectbox("Variable", quali)
             eff = df[col].value_counts(dropna=False)
@@ -895,7 +1162,7 @@ elif page == P_EXP:
             choix = st.multiselect("Variables", quanti, default=quanti[:10], key="cc")
             meth = st.radio("Méthode", ["pearson", "spearman", "kendall"], horizontal=True)
             if len(choix) >= 2:
-                corr = df[choix].corr(method=meth)
+                corr = correlation_matrix(df[choix], meth)
                 show(px.imshow(corr, text_auto=".2f", zmin=-1, zmax=1,
                                color_continuous_scale="RdBu_r",
                                title="Matrice de corrélation"))
@@ -1015,7 +1282,8 @@ elif page == P_EXP:
 # TESTS D'HYPOTHÈSES
 # =====================================================
 elif page == P_TEST:
-    entete("🧪 Tests d'hypothèses", "Choisis le test adapté à ta question")
+    entete("🧪 Tests statistiques", "Vérifier une hypothèse à partir de vos données",
+           "Sélectionnez le test selon le type de variable et le nombre de groupes, puis interprétez la p-valeur avec prudence.")
     with st.expander("🧭 Quel test choisir ?"):
         st.markdown("""
 | Ta question | Test à utiliser |
@@ -1033,12 +1301,12 @@ elif page == P_TEST:
 | Ma proportion est-elle égale à une valeur ? | Test de proportion |
 | Deux variables quantitatives sont-elles liées ? | Corrélation |
 
-**Règle générale :** si **p < α**, on rejette H0 (effet significatif). Si **p ≥ α**, on ne peut pas
+**Règle générale :** si **p < α**, on rejette H0 (effet significatif). Si **p ≥ α**, on n’a pas suffisamment d’éléments pour 
 conclure à un effet. Les tests *non paramétriques* (Mann-Whitney, Kruskal, Wilcoxon, Friedman)
 sont à préférer quand la normalité n'est pas respectée ou que l'échantillon est petit.
 """)
     ALT = {"Bilatéral (≠)": "two-sided", "Inférieur (<)": "less", "Supérieur (>)": "greater"}
-    test = st.selectbox("Test", [
+    tests_disponibles = [
         "Normalité d'une variable", "t à un échantillon / Wilcoxon",
         "2 groupes indépendants (Student, Welch, Mann-Whitney)",
         "Test apparié (t apparié / Wilcoxon)",
@@ -1046,9 +1314,24 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
         "Égalité des variances (Levene, Bartlett, Fligner)",
         "ANOVA à 2 facteurs", "Friedman (mesures répétées)",
         "Khi-deux d'indépendance", "Khi-deux d'adéquation",
-        "Test de proportion (binomial)", "Corrélation (test)"])
-
-    need_q = lambda: (not quanti) and (st.warning("Aucune variable quantitative.") or True)
+        "Test de proportion (binomial)", "Corrélation (test)"]
+    test = st.selectbox("Choisir un test", tests_disponibles)
+    explications_tests = {
+        tests_disponibles[0]: "Vérifie si une variable quantitative est compatible avec une distribution normale. Examinez aussi l’histogramme et le graphique Q-Q.",
+        tests_disponibles[1]: "Compare la moyenne d’une variable à une valeur de référence. Le test t suppose une distribution approximativement normale ; Wilcoxon est une alternative fondée sur les rangs.",
+        tests_disponibles[2]: "Compare deux groupes indépendants. Welch est généralement prudent pour comparer les moyennes ; Mann-Whitney porte sur les rangs.",
+        tests_disponibles[3]: "Compare deux mesures prises sur les mêmes individus. Les lignes doivent correspondre aux mêmes personnes ou unités ; le test porte sur les différences.",
+        tests_disponibles[4]: "Compare au moins trois groupes indépendants. Le résultat global ne précise pas à lui seul quelles paires de groupes diffèrent.",
+        tests_disponibles[5]: "Évalue si la dispersion est comparable entre groupes. Levene est robuste ; Bartlett est sensible aux écarts à la normalité.",
+        tests_disponibles[6]: "Évalue l’effet de deux facteurs et, si demandé, leur interaction sur une variable quantitative.",
+        tests_disponibles[7]: "Compare au moins trois mesures répétées sur les mêmes lignes. Chaque ligne doit représenter la même unité observée dans chaque condition.",
+        tests_disponibles[8]: "Évalue si deux variables catégorielles sont associées. Vérifiez les effectifs théoriques ; Fisher est aussi proposé pour les tableaux 2 × 2.",
+        tests_disponibles[9]: "Compare les effectifs observés à une répartition uniforme entre modalités.",
+        tests_disponibles[10]: "Compare la proportion observée d’une modalité à une valeur de référence, avec un test binomial exact.",
+        tests_disponibles[11]: "Mesure le sens et l’intensité du lien entre deux variables quantitatives. Une corrélation ne prouve pas un lien de causalité."
+    }
+    st.info(f"**À quoi sert ce test ?** {explications_tests[test]}")
+    st.caption("La p-valeur n’est pas la probabilité que H0 soit vraie. Elle indique dans quelle mesure les données sont compatibles avec H0. Si p < α, le résultat est statistiquement significatif, mais cela ne mesure ni son importance ni une causalité. Vérifiez aussi la taille d’effet et les hypothèses du test.")
 
     # ---------- Normalité ----------
     if test.startswith("Normalité"):
@@ -1057,35 +1340,44 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
             x = df[col].dropna()
             if len(x) < 8:
                 st.warning("Minimum 8 observations.")
+                st.stop()
+            elif x.nunique() < 2:
+                st.warning("La variable est constante : le test de normalité n’est pas pertinent.")
             else:
                 hyp("la variable suit une loi normale", "la variable ne suit pas une loi normale")
+                ech = x.sample(5000, random_state=0) if len(x) > 5000 else x
                 c1, c2 = st.columns(2)
                 with c1:
-                    show(px.histogram(x, nbins=30, marginal="box", title="Histogramme"))
+                    show(px.histogram(ech, nbins=30, marginal="box", title="Histogramme"))
                 with c2:
-                    (osm, osr), (pente, orig, _) = stats.probplot(x, dist="norm")
+                    (osm, osr), (pente, orig, _) = stats.probplot(ech, dist="norm")
                     fig = go.Figure()
                     fig.add_scatter(x=osm, y=osr, mode="markers", name="Données")
                     fig.add_scatter(x=osm, y=pente * osm + orig, mode="lines",
                                     name="Normale", line=dict(color="red"))
                     fig.update_layout(title="Diagramme Q-Q (points sur la droite = normal)")
                     show(fig)
-                ech = x.sample(5000, random_state=0) if len(x) > 5000 else x
-                sw, da = stats.shapiro(ech), stats.normaltest(x)
-                jb = stats.jarque_bera(x)
-                ks = stats.kstest((x - x.mean()) / x.std(), "norm")
+                sw = stats.shapiro(ech)
+                da = stats.normaltest(ech)
+                jb = stats.jarque_bera(ech)
+                ks = lilliefors(ech)
                 tests = pd.DataFrame({
                     "Statistique": [sw[0], da[0], jb[0], ks[0]],
                     "p-value": [sw[1], da[1], jb[1], ks[1]],
                     "Normale ?": ["Oui" if p >= alpha else "Non"
                                   for p in (sw[1], da[1], jb[1], ks[1])]},
                     index=["Shapiro-Wilk", "D'Agostino-Pearson", "Jarque-Bera",
-                           "Kolmogorov-Smirnov"])
+                           "Lilliefors (KS ajusté)"])
+                tests["p-value"] = tests["p-value"].map(afficher_p)
                 st.dataframe(tests.round(4))
                 verdict(sw[1], alpha, "Ce n'est pas une loi normale : préfère les tests non paramétriques.",
                         "Rien n'empêche de considérer la variable comme normale.")
-                st.caption("Avec un grand échantillon (> 500), les tests rejettent presque toujours "
-                           "même pour de petits écarts : regarde aussi le Q-Q plot.")
+                st.caption(("Tests calculés sur un échantillon aléatoire de 5 000 lignes pour préserver la réactivité. "
+                            if len(x) > 5000 else "")
+                           + "Avec un grand échantillon, de petits écarts peuvent devenir significatifs : examinez aussi le graphique Q-Q.")
+
+        else:
+            st.warning("Ce test nécessite au moins une variable quantitative. Vérifiez le type des colonnes dans l’onglet Données.")
 
     # ---------- t 1 échantillon ----------
     elif test.startswith("t à un"):
@@ -1094,23 +1386,35 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
             mu0 = st.number_input("Valeur de référence μ0", value=0.0)
             alt = ALT[st.selectbox("Hypothèse alternative", list(ALT))]
             x = df[col].dropna()
+            if len(x) < 2:
+                st.warning("Il faut au moins deux observations non manquantes pour effectuer ce test.")
+                st.stop()
             hyp(f"la moyenne de {col} = {mu0}", f"la moyenne de {col} ≠ / < / > {mu0} (selon le choix)")
             t, p = stats.ttest_1samp(x, mu0, alternative=alt)
             try:
                 w, pw = stats.wilcoxon(x - mu0, alternative=alt)
             except ValueError:
                 w, pw = np.nan, np.nan
-            st.dataframe(pd.DataFrame({"Statistique": [t, w], "p-value": [p, pw]},
-                                      index=["t de Student", "Wilcoxon (non paramétrique)"]).round(4))
+            resultats = pd.DataFrame({"Statistique": [t, w], "p-value": [p, pw]},
+                                     index=["t de Student", "Wilcoxon (non paramétrique)"])
+            resultats["p-value"] = resultats["p-value"].map(afficher_p)
+            st.dataframe(resultats.round(4))
             st.metric("Moyenne observée", f"{x.mean():.3f}")
             verdict(p, alpha, f"La moyenne est significativement différente de {mu0}.",
                     f"Pas de différence significative avec {mu0}.")
+
+        else:
+            st.warning("Ce test nécessite une variable quantitative. Vérifiez le type des colonnes dans l’onglet Données.")
 
     # ---------- 2 groupes ----------
     elif test.startswith("2 groupes"):
         if quanti and categ:
             v = st.selectbox("Variable quantitative", quanti)
-            g = st.selectbox("Variable de groupe", categ)
+            groupes_disponibles = [c for c in categ if c != v]
+            if not groupes_disponibles:
+                st.warning("Choisissez une colonne différente de la variable quantitative pour former les groupes.")
+                st.stop()
+            g = st.selectbox("Variable de groupe", groupes_disponibles)
             mods = df[g].dropna().unique().tolist()
             if len(mods) < 2:
                 st.warning("Il faut au moins 2 modalités.")
@@ -1123,7 +1427,10 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
                 if len(x1) < 2 or len(x2) < 2:
                     st.warning("Au moins 2 observations par groupe.")
                 else:
-                    hyp(f"les moyennes de {m1} et {m2} sont égales", "elles sont différentes")
+                    sens = {"two-sided": "les moyennes diffèrent",
+                            "less": "la moyenne du groupe 1 est inférieure à celle du groupe 2",
+                            "greater": "la moyenne du groupe 1 est supérieure à celle du groupe 2"}[alt]
+                    hyp(f"les moyennes de {m1} et {m2} sont égales", sens)
                     ts = stats.ttest_ind(x1, x2, equal_var=True, alternative=alt)
                     tw = stats.ttest_ind(x1, x2, equal_var=False, alternative=alt)
                     mw = stats.mannwhitneyu(x1, x2, alternative=alt)
@@ -1131,17 +1438,19 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
                     lev = stats.levene(x1, x2)
                     sp = np.sqrt(((len(x1) - 1) * x1.var() + (len(x2) - 1) * x2.var())
                                  / (len(x1) + len(x2) - 2))
-                    d = (x1.mean() - x2.mean()) / sp
+                    d = (x1.mean() - x2.mean()) / sp if sp > 0 else np.nan
                     st.dataframe(pd.DataFrame({"n": [len(x1), len(x2)],
                                                "Moyenne": [x1.mean(), x2.mean()],
                                                "Médiane": [x1.median(), x2.median()],
                                                "Écart-type": [x1.std(), x2.std()]},
                                               index=[m1, m2]).round(3))
-                    st.dataframe(pd.DataFrame({
+                    resultats = pd.DataFrame({
                         "Statistique": [ts[0], tw[0], mw[0], ks[0]],
                         "p-value": [ts[1], tw[1], mw[1], ks[1]]},
                         index=["t de Student (variances égales)", "t de Welch",
-                               "Mann-Whitney U", "Kolmogorov-Smirnov (2 éch.)"]).round(4))
+                               "Mann-Whitney U", "Kolmogorov-Smirnov (2 éch.)"])
+                    resultats["p-value"] = resultats["p-value"].map(afficher_p)
+                    st.dataframe(resultats.round(4))
                     st.write(f"Levene (égalité des variances) : p = **{lev[1]:.4f}** → "
                              + ("utilise **Welch**." if lev[1] < alpha else "**Student** est valable."))
                     st.write(f"Taille d'effet (d de Cohen) : **{d:.3f}** → effet *{force_cohen(d)}*.")
@@ -1150,6 +1459,9 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
                     show(px.box(df[df[g].isin([m1, m2])].assign(**{g: df[g].astype(str)}),
                                 x=g, y=v, points="all"))
 
+        else:
+            st.warning("Ce test nécessite une variable quantitative et une variable de groupe.")
+
     # ---------- Apparié ----------
     elif test.startswith("Test apparié"):
         if len(quanti) >= 2:
@@ -1157,70 +1469,128 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
             b = st.selectbox("Mesure 2 (après)", [q for q in quanti if q != a], key="pb")
             alt = ALT[st.selectbox("Hypothèse alternative", list(ALT))]
             d = df[[a, b]].dropna()
-            hyp("la différence moyenne entre les 2 mesures est nulle", "elle est non nulle")
+            if len(d) < 2:
+                st.warning("Il faut au moins deux lignes complètes contenant les deux mesures.")
+                st.stop()
+            sens = {"two-sided": "la moyenne de la mesure 1 diffère de celle de la mesure 2",
+                    "less": "la mesure 1 est en moyenne inférieure à la mesure 2",
+                    "greater": "la mesure 1 est en moyenne supérieure à la mesure 2"}[alt]
+            hyp("la différence moyenne entre les deux mesures est nulle", sens)
             t, p = stats.ttest_rel(d[a], d[b], alternative=alt)
             try:
                 w, pw = stats.wilcoxon(d[a], d[b], alternative=alt)
             except ValueError:
                 w, pw = np.nan, np.nan
-            st.dataframe(pd.DataFrame({"Statistique": [t, w], "p-value": [p, pw]},
-                                      index=["t apparié", "Wilcoxon"]).round(4))
+            resultats = pd.DataFrame({"Statistique": [t, w], "p-value": [p, pw]},
+                                     index=["t apparié", "Wilcoxon"])
+            resultats["p-value"] = resultats["p-value"].map(afficher_p)
+            st.dataframe(resultats.round(4))
             st.write(f"Différence moyenne : **{(d[a] - d[b]).mean():.3f}** (n = {len(d)})")
             verdict(p, alpha, "Les deux mesures diffèrent significativement.",
                     "Pas de différence significative entre les deux mesures.")
             show(px.histogram(d[a] - d[b], nbins=30, title="Distribution des différences"))
 
+        else:
+            st.warning("Le test apparié nécessite au moins deux variables quantitatives mesurées sur les mêmes lignes.")
+
     # ---------- ANOVA ----------
     elif test.startswith("ANOVA /"):
         if quanti and categ:
             v = st.selectbox("Variable quantitative", quanti)
-            g = st.selectbox("Variable de groupe", categ)
+            groupes_disponibles = [c for c in categ if c != v]
+            if not groupes_disponibles:
+                st.warning("Choisissez une colonne de groupe différente de la variable quantitative.")
+                st.stop()
+            g = st.selectbox("Variable de groupe", groupes_disponibles)
             grp = {k: s.dropna() for k, s in df.groupby(g)[v]}
             grp = {k: s for k, s in grp.items() if len(s) >= 2}
             if len(grp) < 3:
                 st.warning("Il faut au moins 3 groupes avec 2 observations.")
             else:
-                hyp("toutes les moyennes de groupes sont égales", "au moins une moyenne diffère")
-                f_, pf = stats.f_oneway(*grp.values())
-                h, ph = stats.kruskal(*grp.values())
+                hyp("Toutes les moyennes de groupes sont égales", "au moins une moyenne diffère")
+                valeurs_groupes = list(grp.values())
+                valeurs_completes = np.concatenate([s.to_numpy(dtype=float) for s in valeurs_groupes])
+                if np.unique(valeurs_completes).size < 2:
+                    st.warning(
+                        "Toutes les observations ont la même valeur. Les tests ANOVA et "
+                        "Kruskal-Wallis ne peuvent pas distinguer les groupes dans cette situation. "
+                        "Vérifiez la variable choisie ou la qualité des données."
+                    )
+                    st.stop()
+                h, ph = stats.kruskal(*valeurs_groupes)
                 lev = stats.levene(*grp.values())
+                variances_homogenes = lev[1] >= alpha
+                if variances_homogenes:
+                    f_, pf = stats.f_oneway(*valeurs_groupes)
+                    nom_anova = "ANOVA classique (F)"
+                else:
+                    resultat_welch = anova_oneway(valeurs_groupes, use_var="unequal")
+                    f_, pf = resultat_welch.statistic, resultat_welch.pvalue
+                    nom_anova = "ANOVA de Welch (variances inégales)"
                 tout = np.concatenate([s.values for s in grp.values()])
                 ssb = sum(len(s) * (s.mean() - tout.mean()) ** 2 for s in grp.values())
-                eta = ssb / ((tout - tout.mean()) ** 2).sum()
+                variance_totale = ((tout - tout.mean()) ** 2).sum()
+                eta = ssb / variance_totale if variance_totale > 0 else np.nan
                 st.dataframe(pd.DataFrame({
                     "n": {k: len(s) for k, s in grp.items()},
                     "Moyenne": {k: s.mean() for k, s in grp.items()},
                     "Écart-type": {k: s.std() for k, s in grp.items()}}).round(3))
-                st.dataframe(pd.DataFrame({"Statistique": [f_, h], "p-value": [pf, ph]},
-                                          index=["ANOVA (F)", "Kruskal-Wallis (H)"]).round(4))
-                st.write(f"Levene : p = **{lev[1]:.4f}** "
-                         + ("(variances inégales : méfie-toi de l'ANOVA)" if lev[1] < alpha
-                            else "(variances homogènes ✓)"))
+                resultats = pd.DataFrame({"Statistique": [f_, h], "p-value": [pf, ph]},
+                                         index=[nom_anova, "Kruskal-Wallis (H)"])
+                resultats["p-value"] = resultats["p-value"].map(afficher_p)
+                st.dataframe(resultats.round(4))
+                st.write(f"Levene : p = **{lev[1]:.4f}**. "
+                         + ("Variances différentes : l’ANOVA de Welch est utilisée pour comparer les moyennes."
+                            if lev[1] < alpha else "Les variances ne diffèrent pas significativement."))
                 st.write(f"Êta carré : **{eta:.3f}** (part de variance expliquée par le groupe).")
-                verdict(pf, alpha, "Au moins un groupe diffère des autres : regarde les comparaisons "
+                verdict(pf, alpha, "Au moins un groupe diffère des autres : examinez les comparaisons "
                         "deux à deux ci-dessous.", "Pas de différence significative entre les groupes.")
-                if pf < alpha or ph < alpha:
+                if pf < alpha:
                     noms = list(grp.keys())
-                    tk = stats.tukey_hsd(*grp.values())
-                    L = []
-                    npaires = len(noms) * (len(noms) - 1) // 2
-                    for i in range(len(noms)):
-                        for j in range(i + 1, len(noms)):
-                            pb = min(1, stats.mannwhitneyu(grp[noms[i]], grp[noms[j]])[1] * npaires)
-                            L.append({"A": noms[i], "B": noms[j],
-                                      "Diff. moyennes": round(float(tk.statistic[i, j]), 3),
-                                      "p Tukey": round(float(tk.pvalue[i, j]), 4),
-                                      "p Mann-Whitney (Bonferroni)": round(pb, 4),
-                                      "Signif. Tukey": "Oui" if tk.pvalue[i, j] < alpha else "Non"})
-                    st.markdown("**Comparaisons deux à deux**")
-                    st.dataframe(pd.DataFrame(L))
+                    if variances_homogenes:
+                        # Tukey compare les moyennes après une ANOVA classique significative.
+                        tk = stats.tukey_hsd(*grp.values())
+                        L = [{"Groupe A": noms[i], "Groupe B": noms[j],
+                              "Différence moyenne": round(float(tk.statistic[i, j]), 3),
+                              "p-value ajustée (Tukey)": round(float(tk.pvalue[i, j]), 4),
+                              "Différence détectée": "Oui" if tk.pvalue[i, j] < alpha else "Non"}
+                             for i in range(len(noms)) for j in range(i + 1, len(noms))]
+                        st.markdown("**Comparaisons deux à deux (Tukey)**")
+                        st.caption("Tukey compare les moyennes et corrige les comparaisons multiples.")
+                        st.dataframe(pd.DataFrame(L))
+                    else:
+                        # Après Welch, comparer les moyennes par paires avec correction Bonferroni.
+                        npaires = len(noms) * (len(noms) - 1) // 2
+                        L = []
+                        for i in range(len(noms)):
+                            for j in range(i + 1, len(noms)):
+                                res_pair = stats.ttest_ind(
+                                    grp[noms[i]], grp[noms[j]], equal_var=False
+                                )
+                                p_ajustee = min(1.0, float(res_pair.pvalue) * npaires)
+                                L.append({"Groupe A": noms[i], "Groupe B": noms[j],
+                                          "Différence moyenne": round(float(grp[noms[i]].mean() - grp[noms[j]].mean()), 3),
+                                          "p-value ajustée (Welch, Bonferroni)": round(p_ajustee, 4),
+                                          "Différence détectée": "Oui" if p_ajustee < alpha else "Non"})
+                        st.markdown("**Comparaisons deux à deux (Welch)**")
+                        st.caption("Tests t de Welch avec correction de Bonferroni, cohérents avec l’ANOVA de Welch.")
+                        st.dataframe(pd.DataFrame(L))
+                elif ph < alpha:
+                    st.info("Le test de Kruskal-Wallis est significatif, mais le test principal de comparaison des moyennes ne l’est pas. Examinez les distributions et utilisez un post-test fondé sur les rangs si cette hypothèse est votre question principale.")
                 show(px.box(df.assign(**{g: df[g].astype(str)}), x=g, y=v))
+
+        else:
+            st.warning("La comparaison nécessite une variable quantitative et une variable de groupe.")
 
     # ---------- Variances ----------
     elif test.startswith("Égalité"):
         if quanti and categ:
             v = st.selectbox("Variable quantitative", quanti)
-            g = st.selectbox("Variable de groupe", categ)
+            groupes_disponibles = [c for c in categ if c != v]
+            if not groupes_disponibles:
+                st.warning("Choisissez une colonne de groupe différente de la variable quantitative.")
+                st.stop()
+            g = st.selectbox("Variable de groupe", groupes_disponibles)
             grp = [s.dropna() for _, s in df.groupby(g)[v] if s.notna().sum() >= 2]
             if len(grp) < 2:
                 st.warning("Il faut au moins 2 groupes.")
@@ -1234,26 +1604,49 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
                 verdict(le[1], alpha, "Variances différentes (hétéroscédasticité).",
                         "Variances homogènes.")
 
+        else:
+            st.warning("Ce test nécessite une variable quantitative et une variable de groupe.")
+
     # ---------- ANOVA 2 facteurs ----------
     elif test.startswith("ANOVA à 2"):
         if quanti and len(categ) >= 2:
             v = st.selectbox("Variable quantitative", quanti)
-            a = st.selectbox("Facteur A", categ, key="f2a")
-            b = st.selectbox("Facteur B", [c for c in categ if c != a], key="f2b")
+            facteurs = [c for c in categ if c != v]
+            if len(facteurs) < 2:
+                st.warning("Il faut deux facteurs distincts de la variable à expliquer. Vérifiez les types de colonnes.")
+                st.stop()
+            a = st.selectbox("Facteur A", facteurs, key="f2a")
+            b = st.selectbox("Facteur B", [c for c in facteurs if c != a], key="f2b")
             inter = st.checkbox("Inclure l'interaction A × B", value=True)
-            d = df[[v, a, b]].dropna().rename(columns={v: "y", a: "A", b: "B"})
-            d["A"], d["B"] = d["A"].astype(str), d["B"].astype(str)
+            d = df[[v, a, b]].dropna().copy()
+            d.columns = ["valeur_cible", "facteur_a", "facteur_b"]
+            d["facteur_a"] = d["facteur_a"].astype(str)
+            d["facteur_b"] = d["facteur_b"].astype(str)
+            if len(d) < 3 or d["facteur_a"].nunique() < 2 or d["facteur_b"].nunique() < 2:
+                st.warning("Il faut au moins trois lignes complètes et deux modalités observées pour chacun des facteurs.")
+                st.stop()
+            b_par_a = d.groupby("facteur_a", observed=True)["facteur_b"].nunique()
+            a_par_b = d.groupby("facteur_b", observed=True)["facteur_a"].nunique()
+            if b_par_a.max() == 1 or a_par_b.max() == 1:
+                st.warning("Ces deux facteurs sont redondants : l’un détermine entièrement l’autre. Choisissez deux facteurs distincts pour interpréter une ANOVA à deux facteurs.")
+                st.stop()
             try:
-                mod = smf.ols("y ~ C(A) * C(B)" if inter else "y ~ C(A) + C(B)", d).fit()
+                formule = ("valeur_cible ~ C(facteur_a) * C(facteur_b)" if inter
+                           else "valeur_cible ~ C(facteur_a) + C(facteur_b)")
+                mod = smf.ols(formule, d).fit()
                 tab = anova_lm(mod, typ=2)
-                tab.index = [i.replace("C(A)", a).replace("C(B)", b) for i in tab.index]
+                tab.index = [i.replace("C(facteur_a)", a).replace("C(facteur_b)", b) for i in tab.index]
+                if "PR(>F)" in tab:
+                    tab["PR(>F)"] = tab["PR(>F)"].map(afficher_p)
                 st.dataframe(tab.round(4))
-                st.caption("Chaque ligne teste l'effet d'un facteur (ou de l'interaction). "
-                           "p < α : effet significatif. Une interaction significative signifie "
-                           "que l'effet de A dépend de B.")
-                show(px.box(d, x="A", y="y", color="B", labels={"A": a, "y": v, "B": b}))
+                st.caption("Chaque ligne teste l’effet d’un facteur (ou de l’interaction). Une p-valeur sous α signale un effet statistiquement significatif. Une interaction significative signifie que l’effet d’un facteur varie selon l’autre.")
+                show(px.box(d, x="facteur_a", y="valeur_cible", color="facteur_b",
+                            labels={"facteur_a": a, "valeur_cible": v, "facteur_b": b}))
             except Exception as e:
                 st.error(f"Calcul impossible : {e}")
+
+        else:
+            st.warning("L’ANOVA à deux facteurs nécessite une variable quantitative et deux variables de groupe.")
 
     # ---------- Friedman ----------
     elif test.startswith("Friedman"):
@@ -1261,11 +1654,20 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
             cols = st.multiselect("Au moins 3 mesures", quanti, default=quanti[:3])
             if len(cols) >= 3:
                 d = df[cols].dropna()
+                if len(d) < 2:
+                    st.warning("Il faut au moins deux lignes complètes avec toutes les mesures sélectionnées.")
+                    st.stop()
+                if any(d[c].nunique() < 2 for c in cols):
+                    st.warning("Au moins une mesure est constante ; le test de Friedman n’est pas interprétable.")
+                    st.stop()
                 hyp("les distributions des mesures sont identiques", "au moins une diffère")
                 s, p = stats.friedmanchisquare(*[d[c] for c in cols])
                 st.metric("Statistique de Friedman", f"{s:.3f}")
                 verdict(p, alpha, "Au moins une mesure diffère.", "Pas de différence significative.")
                 show(px.box(d.melt(var_name="Mesure", value_name="Valeur"), x="Mesure", y="Valeur"))
+
+        else:
+            st.warning("Le test de Friedman nécessite au moins trois variables quantitatives mesurées sur les mêmes lignes.")
 
     # ---------- Khi-deux indépendance ----------
     elif test.startswith("Khi-deux d'indé"):
@@ -1282,14 +1684,13 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
                 v = cramer_v(table)
                 c1, c2, c3, c4 = st.columns(4)
                 c1.metric("Khi2", f"{chi2:.3f}")
-                c2.metric("p-value", f"{p:.4f}")
+                c2.metric("p-value", afficher_p(p))
                 c3.metric("ddl", ddl)
                 c4.metric("V de Cramér", f"{v:.3f}")
                 verdict(p, alpha, f"Les variables sont liées (force *{force_cramer(v)}*).",
                         "Pas de lien démontré entre les variables.")
                 if (att < 5).any():
-                    st.warning("Effectifs théoriques < 5 : test peu fiable "
-                               "(regroupe des modalités ou utilise Fisher en 2×2).")
+                    st.warning("Certains effectifs théoriques sont inférieurs à 5 : l’approximation du khi-deux peut être imprécise. Pour un tableau 2 × 2, consultez aussi Fisher.")
                 if table.shape == (2, 2):
                     odds, pf = fisher_exact(table)
                     st.write(f"Test exact de Fisher : p = **{pf:.4f}**, odds ratio = **{odds:.3f}**")
@@ -1298,36 +1699,62 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
                 show(px.imshow(table, text_auto=True, color_continuous_scale="Purples",
                                title="Tableau de contingence"))
 
+        else:
+            st.warning("Le khi-deux d’indépendance nécessite deux variables catégorielles.")
+
     # ---------- Khi-deux adéquation ----------
     elif test.startswith("Khi-deux d'adé"):
         if categ:
             col = st.selectbox("Variable", categ)
-            obs = df[col].value_counts().sort_index()
+            obs = df[col].value_counts()
+            if len(obs) < 2:
+                st.warning("Il faut au moins deux modalités observées pour comparer une répartition.")
+                st.stop()
+            obs = obs.sort_index()
+            attendu = np.full(len(obs), obs.sum() / len(obs))
+            if (attendu < 5).any():
+                st.warning("L’effectif attendu par modalité est inférieur à 5 : le khi-deux peut être imprécis.")
             hyp("toutes les modalités sont équiréparties", "la répartition est inégale")
-            s, p = stats.chisquare(obs)
+            s, p = stats.chisquare(obs, f_exp=attendu)
             st.dataframe(obs.rename("Effectif"))
             c1, c2 = st.columns(2)
             c1.metric("Khi2", f"{s:.3f}")
             c2.metric("p-value", f"{p:.4f}")
             verdict(p, alpha, "Les modalités ne sont pas équiréparties.", "Répartition compatible avec l'équirépartition.")
 
+        else:
+            st.warning("Le khi-deux d’adéquation nécessite une variable catégorielle.")
+
     # ---------- Proportion ----------
     elif test.startswith("Test de proportion"):
         if categ:
             col = st.selectbox("Variable", categ)
-            mod = st.selectbox("Modalité d'intérêt", df[col].dropna().unique().tolist())
+            modalites = df[col].dropna().unique().tolist()
+            if not modalites:
+                st.warning("Cette variable ne contient aucune valeur disponible.")
+                st.stop()
+            mod = st.selectbox("Modalité d'intérêt", modalites)
             p0 = st.number_input("Proportion de référence p0", 0.0, 1.0, 0.5, 0.01)
             alt = ALT[st.selectbox("Hypothèse alternative", list(ALT))]
             x = df[col].dropna()
             k, n = int((x == mod).sum()), len(x)
-            hyp(f"la proportion de « {mod} » = {p0}", "elle est différente / inférieure / supérieure")
+            if n == 0:
+                st.warning("Aucune valeur disponible pour cette variable.")
+                st.stop()
+            sens = {"two-sided": f"la proportion de « {mod} » diffère de {p0}",
+                    "less": f"la proportion de « {mod} » est inférieure à {p0}",
+                    "greater": f"la proportion de « {mod} » est supérieure à {p0}"}[alt]
+            hyp(f"la proportion de « {mod} » = {p0}", sens)
             res = stats.binomtest(k, n, p0, alternative=alt)
             ci = res.proportion_ci(confidence_level=1 - alpha)
             c1, c2, c3 = st.columns(3)
             c1.metric("Proportion observée", f"{k / n:.3f}")
-            c2.metric("p-value", f"{res.pvalue:.4f}")
+            c2.metric("p-value", afficher_p(res.pvalue))
             c3.metric(f"IC {100 * (1 - alpha):.0f} %", f"[{ci.low:.3f} ; {ci.high:.3f}]")
             verdict(res.pvalue, alpha, "La proportion diffère de p0.", "Compatible avec p0.")
+
+        else:
+            st.warning("Le test de proportion nécessite une variable catégorielle.")
 
     # ---------- Corrélation ----------
     else:
@@ -1336,6 +1763,12 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
             b = st.selectbox("Variable Y", [q for q in quanti if q != a], key="cy")
             meth = st.radio("Méthode", ["Pearson", "Spearman", "Kendall"], horizontal=True)
             d = df[[a, b]].dropna()
+            if len(d) < 3:
+                st.warning("Il faut au moins trois lignes complètes pour estimer une corrélation.")
+                st.stop()
+            if d[a].nunique() < 2 or d[b].nunique() < 2:
+                st.warning("Une corrélation ne peut pas être calculée si l’une des variables est constante.")
+                st.stop()
             f = {"Pearson": stats.pearsonr, "Spearman": stats.spearmanr,
                  "Kendall": stats.kendalltau}[meth]
             hyp("la corrélation est nulle", "la corrélation est non nulle")
@@ -1351,16 +1784,32 @@ sont à préférer quand la normalité n'est pas respectée ou que l'échantillo
             except Exception:
                 show(px.scatter(d, x=a, y=b, opacity=.8))
 
+        else:
+            st.warning("Le test de corrélation nécessite au moins deux variables quantitatives.")
+
 # =====================================================
 # RÉGRESSION STATISTIQUE (statsmodels)
 # =====================================================
 elif page == P_REG:
-    entete("📐 Régression statistique", "OLS et logistique avec p-values, intervalles de confiance et diagnostics")
-    t1, t2 = st.tabs(["Régression linéaire (OLS)", "Régression logistique"])
+    entete("📉 Régression", "Modéliser une relation et examiner ses incertitudes",
+           "La régression linéaire prédit une valeur numérique ; la régression logistique estime une probabilité de classe.")
+    t1, t2 = st.tabs(["📉 Régression linéaire (OLS)", "🎯 Régression logistique"])
 
     def matrice(d, X):
-        Xm = pd.get_dummies(d[X], drop_first=True, dtype=float).astype(float)
-        return sm.add_constant(Xm, has_constant="add")
+        # Ne encode que les variables non numériques (textes/catégorielles)
+        # Les variables quantitatives sont utilisées telles quelles
+        X_list = []
+        for col in X:
+            if col in d.select_dtypes(include="number").columns:
+                X_list.append(col)  # Variable quantitative : telle quelle
+            else:
+                X_list.append(col)  # Sera encodée plus bas si nécessaire
+        # On sépare les quanti et les quali pour le get_dummies
+        X_quanti = [c for c in X_list if c in d.select_dtypes(include="number").columns]
+        X_quali = [c for c in X_list if c not in d.select_dtypes(include="number").columns]
+        Xm_quali = pd.get_dummies(d[X_quali], drop_first=True, dtype=float).astype(float) if X_quali else pd.DataFrame()
+        Xm = sm.add_constant(pd.concat([d[X_quanti].astype(float), Xm_quali], axis=1), has_constant="add")
+        return Xm
 
     with t1:
         if len(quanti) < 2:
@@ -1465,18 +1914,23 @@ elif page == P_REG:
 # =====================================================
 elif page == P_SUP:
     entete("🤖 Modèles supervisés",
-           "Compare des modèles, valide-les, optimise-les et détecte le sur/sous-apprentissage")
-    with st.expander("📖 Guide pour débutants"):
-        st.markdown("""
-**Régression** = prédire un nombre (prix, âge…). **Classification** = prédire une catégorie (oui/non, espèce…).
+           "Comparer des modèles de prédiction et évaluer leur fiabilité",
+           "Indiquez la variable à prédire, comparez les modèles, puis vérifiez leurs performances sur des données de test.")
+    with st.expander("📖 Guide : comprendre l’apprentissage supervisé"):
+        st.markdown("""L’apprentissage supervisé consiste à apprendre à partir d’exemples qui contiennent déjà la réponse attendue. Le modèle repère une relation entre les variables explicatives (**X**) et la variable cible (**Y**), puis utilise cette relation pour produire des prédictions.
 
-Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) et **test** (on vérifie sur des données jamais vues).
+**Deux types de problèmes**
+- **Classification** : prédire une catégorie, par exemple « fidèle / à risque » ou « spam / non spam ».
+- **Régression** : prédire une valeur numérique, par exemple un prix, une consommation ou un chiffre d’affaires.
 
-- **Surapprentissage** : excellent score en entraînement, mauvais en test → le modèle a appris par cœur.
-- **Sous-apprentissage** : mauvais score partout → le modèle est trop simple.
-- **Validation croisée (CV)** : l'entraînement est découpé en *k* plis ; on entraîne k fois et on moyenne. Plus fiable qu'un seul découpage.
-- **Optimisation des hyperparamètres** : on teste plusieurs réglages du modèle (profondeur, régularisation…) par CV et on garde le meilleur.
-""")
+**Comment évaluer un modèle ?**
+- Les données d’**entraînement** servent à apprendre ; les données de **test** servent à vérifier le modèle sur des exemples qu’il n’a pas vus.
+- Le **surapprentissage** apparaît quand le modèle réussit très bien sur l’entraînement, mais moins bien sur le test.
+- Le **sous-apprentissage** apparaît quand les résultats sont faibles sur les deux ensembles.
+- La **validation croisée** répète l’évaluation sur plusieurs découpages pour obtenir une estimation plus stable.
+- L’**optimisation** compare différents réglages du modèle afin de trouver ceux qui fonctionnent le mieux.
+
+Un bon score ne garantit pas à lui seul une bonne prédiction dans la réalité : vérifiez la qualité des données, le score de test et les erreurs par classe.""")
 
     st.markdown("#### 1. Configuration")
     c1, c2 = st.columns(2)
@@ -1487,18 +1941,18 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
     dispo = [c for c in df.columns if c != cible and c not in dates]
     features = st.multiselect("Variables explicatives", dispo, default=dispo)
     catalogue = REG if tache == "Régression" else CLF
-    modeles = st.multiselect("Modèles à comparer", list(catalogue), default=list(catalogue)[:4])
+    modeles = st.multiselect("Modèles à comparer", list(catalogue), default=list(catalogue)[:3])
 
     c1, c2, c3 = st.columns(3)
     taille = c1.slider("Part du jeu de test", 0.1, 0.5, 0.2, 0.05)
     graine = c2.number_input("Graine aléatoire", 0, 9999, 42)
-    cv = c3.slider("Plis de validation croisée", 2, 10, 5)
+    cv = c3.slider("Plis de validation croisée", 2, 10, 3)
 
     c1, c2, c3 = st.columns(3)
     optimiser = c1.checkbox("🎯 Optimiser les hyperparamètres", value=False)
     methode_opt = c2.selectbox("Méthode", ["Grid Search (exhaustif)", "Random Search (rapide)"],
-                               disabled=not optimiser)
-    n_iter = c3.slider("Essais (Random Search)", 5, 50, 15, disabled=not optimiser)
+                               index=1, disabled=not optimiser)
+    n_iter = c3.slider("Essais (Random Search)", 5, 50, 10, disabled=not optimiser)
     scorings = (["r2", "neg_root_mean_squared_error", "neg_mean_absolute_error"]
                 if tache == "Régression" else ["f1_weighted", "accuracy", "balanced_accuracy"])
     scoring = st.selectbox("Critère utilisé pour la CV et l'optimisation", scorings)
@@ -1514,6 +1968,10 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
             st.error("La cible doit être numérique pour une régression.")
             st.stop()
         d = df[features + [cible]].dropna(subset=[cible])
+        # Note : les valeurs manquantes des features sont gérées par la pipeline
+        # d'imputation (médiane pour les quanti, mode pour les quali) qui s'exécute
+        # plus tard dans chaque modèle. On ne supprime donc que les lignes où la cible
+        # est manquante pour conserver un maximum de données d'entraînement.
         if len(d) < 20:
             st.error("Pas assez de lignes (minimum 20).")
             st.stop()
@@ -1521,7 +1979,7 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
         num = [c for c in features if c in quanti]
         cat = [c for c in features if c not in quanti]
         for c in cat:
-            X[c] = X[c].astype(str)
+            X[c] = X[c].astype("string")
             if X[c].nunique() > 50:
                 st.warning(f"« {c} » a {X[c].nunique()} modalités (identifiant ?). "
                            "Les modalités rares seront regroupées.")
@@ -1530,8 +1988,12 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
             if y.nunique() > 30:
                 st.warning("Plus de 30 classes : vérifie que c'est bien une classification.")
         strat = y if (tache == "Classification" and y.value_counts().min() >= 2) else None
-        Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=taille,
-                                              random_state=int(graine), stratify=strat)
+        try:
+            Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=taille,
+                                                  random_state=int(graine), stratify=strat)
+        except ValueError as e:
+            st.error(f"Impossible de séparer ces données: {e}")
+            st.stop()
         cv_eff = cv
         if tache == "Classification":
             cv_eff = min(cv, int(ytr.value_counts().min()))
@@ -1539,25 +2001,29 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
             st.warning("Classe trop rare pour la validation croisée : CV désactivée.")
             cv_eff = None
         if scoring == "roc_auc":
-            scoring = "f1_weighted"
+                    st.info("⚠️ Le critère **ROC-AUC** n'est pas disponible pour l'optimisation "
+                            "directe dans ce contexte. Le critère a été automatiquement remplacé par **F1 pondéré** "
+                            "(plus adapté aux problèmes de classification multi-classes). "
+                            "Vous pouvez tout de même évaluer le modèle via la courbe ROC manuellement.")
+                    scoring = "f1_weighted"
 
         resultats, pipes, preds, params = [], {}, {}, {}
         barre = st.progress(0.0, text="Entraînement…")
         for i, nom_m in enumerate(modeles):
             barre.progress(i / len(modeles), text=f"Entraînement : {nom_m}")
             t0 = time.time()
-            base = Pipeline([("prep", preprocesseur(num, cat)),
+            base = Pipeline([("prep", preprocesseur(num, cat, dense=nom_m in DENSE_MODELS)),
                              ("model", clone(catalogue[nom_m]))])
             try:
                 cv_mean = cv_std = np.nan
                 if optimiser and cv_eff and nom_m in GRILLES:
                     grille = {f"model__{k}": v for k, v in GRILLES[nom_m].items()}
                     if methode_opt.startswith("Grid"):
-                        search = GridSearchCV(base, grille, cv=cv_eff, scoring=scoring, n_jobs=1)
+                        search = GridSearchCV(base, grille, cv=cv_eff, scoring=scoring, n_jobs=N_JOBS, pre_dispatch=N_JOBS)
                     else:
                         n_comb = prod(len(v) for v in grille.values())
                         search = RandomizedSearchCV(base, grille, n_iter=min(n_iter, n_comb),
-                                                    cv=cv_eff, scoring=scoring, n_jobs=1,
+                                                    cv=cv_eff, scoring=scoring, n_jobs=N_JOBS, pre_dispatch=N_JOBS,
                                                     random_state=int(graine))
                     search.fit(Xtr, ytr)
                     pipe = search.best_estimator_
@@ -1568,7 +2034,7 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
                 else:
                     pipe = base.fit(Xtr, ytr)
                     if cv_eff:
-                        s = cross_val_score(base, Xtr, ytr, cv=cv_eff, scoring=scoring, n_jobs=1)
+                        s = cross_val_score(base, Xtr, ytr, cv=cv_eff, scoring=scoring, n_jobs=N_JOBS)
                         cv_mean, cv_std = s.mean(), s.std()
                 ptr, pte = pipe.predict(Xtr), pipe.predict(Xte)
                 if tache == "Régression":
@@ -1695,17 +2161,17 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
                 try:
                     cv_lc = min(5, R["cv"] or 3)
                     tailles, trs, vas = learning_curve(clone(pipe), Xtr, ytr, cv=cv_lc,
-                                                       scoring=sc_lc, n_jobs=1,
+                                                       scoring=sc_lc, n_jobs=N_JOBS,
                                                        train_sizes=np.linspace(.2, 1, 5))
                     fig = go.Figure()
-                    for nom_c, arr, coul in (("Entraînement", trs, "#7C5CFF"),
-                                             ("Validation", vas, "#00C2FF")):
+                    for nom_c, arr, coul in (("Entraînement", trs, "#35C6B0"),
+                                             ("Validation", vas, "#8DA3B5")):
                         fig.add_scatter(x=tailles, y=arr.mean(1), mode="lines+markers",
                                         name=nom_c, line=dict(color=coul))
                         fig.add_scatter(x=np.r_[tailles, tailles[::-1]],
                                         y=np.r_[arr.mean(1) + arr.std(1),
                                                 (arr.mean(1) - arr.std(1))[::-1]],
-                                        fill="toself", fillcolor="rgba(124,92,255,.12)",
+                                        fill="toself", fillcolor="rgba(53,198,176,.14)",
                                         line=dict(width=0), showlegend=False, hoverinfo="skip")
                     fig.update_layout(title="Courbe d'apprentissage",
                                       xaxis_title="Taille de l'échantillon d'entraînement",
@@ -1725,7 +2191,7 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
 
         with st.expander("🔁 Détail de la validation croisée (score par pli)"):
             if R["cv"] and st.button("Calculer les scores par pli"):
-                s = cross_val_score(clone(pipe), Xtr, ytr, cv=R["cv"], scoring=R["scoring"], n_jobs=1)
+                s = cross_val_score(clone(pipe), Xtr, ytr, cv=R["cv"], scoring=R["scoring"], n_jobs=N_JOBS)
                 dfp = pd.DataFrame({"Pli": [f"Pli {i + 1}" for i in range(len(s))], "Score": s})
                 fig = px.bar(dfp, x="Pli", y="Score", title=f"Scores par pli ({R['scoring']})")
                 fig.add_hline(y=s.mean(), line_dash="dash", line_color="red",
@@ -1738,7 +2204,7 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
             if st.button("Calculer l'importance"):
                 sc = "r2" if tache == "Régression" else "f1_weighted"
                 imp = permutation_importance(pipe, Xte, yte, n_repeats=5, random_state=0,
-                                             scoring=sc, n_jobs=1)
+                                             scoring=sc, n_jobs=N_JOBS)
                 di = pd.DataFrame({"Variable": Xte.columns, "Importance": imp.importances_mean,
                                    "Écart-type": imp.importances_std}).sort_values("Importance")
                 show(px.bar(di, x="Importance", y="Variable", orientation="h", error_x="Écart-type",
@@ -1754,7 +2220,8 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
                             s = df[f].dropna()
                             vals[f] = st.number_input(f, value=float(s.median()) if len(s) else 0.0)
                         else:
-                            vals[f] = st.selectbox(f, sorted(df[f].dropna().astype(str).unique())[:200])
+                            options = sorted(df[f].dropna().astype(str).unique())[:200]
+                            vals[f] = st.selectbox(f, options) if options else None
                 ok = st.form_submit_button("Prédire")
             if ok:
                 ligne_p = pd.DataFrame([vals])
@@ -1771,11 +2238,12 @@ Le jeu de données est coupé en deux : **entraînement** (le modèle apprend) e
 # NON SUPERVISÉ
 # =====================================================
 elif page == P_NSUP:
-    entete("🧩 Apprentissage non supervisé", "Clustering, ACP et détection d'anomalies")
+    entete("🧭 Modèle non supervisé", "Découvrir des groupes et des structures sans variable cible",
+           "Utilisez le clustering pour créer des groupes, l’ACP pour résumer les variables et les outils d’anomalies pour repérer des cas atypiques.")
     if len(quanti) < 2:
         st.warning("Il faut au moins 2 variables quantitatives.")
         st.stop()
-    t1, t2, t3 = st.tabs(["Clustering", "ACP", "Anomalies"])
+    t1, t2, t3 = st.tabs(["🧩 Regroupement (clustering)", "🧭 Réduction (ACP)", "🚨 Anomalies"])
 
     with t1:
         vars_ = st.multiselect("Variables", quanti, default=quanti[:6], key="cv")
@@ -1786,17 +2254,14 @@ elif page == P_NSUP:
             if len(X) < 10:
                 st.warning("Pas assez de lignes.")
                 st.stop()
-            Xs = StandardScaler().fit_transform(X)
+            Xs = standardiser(X)
             labels = None
             if methode == "K-Means":
                 kmax = st.slider("k maximum (coude / silhouette)", 3, 12, 8)
-                ks, inertie, sil = [], [], []
-                for k in range(2, kmax + 1):
-                    km = KMeans(k, n_init=10, random_state=0).fit(Xs)
-                    ks.append(k)
-                    inertie.append(km.inertia_)
-                    sil.append(silhouette_score(Xs, km.labels_, sample_size=min(2000, len(Xs)),
-                                                random_state=0))
+                X_eval = Xs if len(Xs) <= 5000 else Xs[np.linspace(0, len(Xs) - 1, 5000, dtype=int)]
+                if len(Xs) > len(X_eval):
+                    st.caption("Courbes estimées sur 5 000 lignes pour accélérer; le clustering final utilise toutes les lignes.")
+                ks, inertie, sil = kmeans_profiles(X_eval, kmax)
                 c1, c2 = st.columns(2)
                 with c1:
                     show(px.line(x=ks, y=inertie, markers=True, title="Méthode du coude",
@@ -1805,22 +2270,30 @@ elif page == P_NSUP:
                     show(px.line(x=ks, y=sil, markers=True, title="Score de silhouette (plus haut = mieux)",
                                  labels={"x": "k", "y": "Silhouette"}))
                 k = st.slider("Nombre de clusters", 2, 12, int(ks[int(np.argmax(sil))]))
-                labels = KMeans(k, n_init=10, random_state=0).fit_predict(Xs)
+                labels = KMeans(k, n_init=5, random_state=0).fit_predict(Xs)
             elif methode.startswith("Classification"):
                 k = st.slider("Nombre de clusters", 2, 12, 3)
                 lien = st.selectbox("Lien", ["ward", "complete", "average", "single"])
                 if len(X) > 3000:
-                    st.error("La CAH est désactivée au-delà de 3 000 lignes pour éviter une consommation mémoire excessive. Réduis l'échantillon ou utilise K-Means/DBSCAN.")
-                    st.stop()
-                labels = AgglomerativeClustering(n_clusters=k, linkage=lien).fit_predict(Xs)
+                    st.warning("Pour garder l'application réactive, la CAH est limitée à 3 000 lignes. Filtre le jeu de données puis réessaie.")
+                    labels = None
+                else:
+                    labels = AgglomerativeClustering(n_clusters=k, linkage=lien).fit_predict(Xs)
             elif methode == "DBSCAN":
                 eps = st.slider("eps (rayon)", 0.1, 5.0, 0.8, 0.1)
                 ms = st.slider("Points minimum", 2, 30, 5)
-                labels = DBSCAN(eps=eps, min_samples=ms).fit_predict(Xs)
-                st.write(f"Points de bruit (cluster -1) : **{int((labels == -1).sum())}**")
+                if len(Xs) > 5000:
+                    st.warning("DBSCAN est limité à 5 000 lignes pour éviter un calcul mémoire très lent. Filtre le jeu de données puis réessaie.")
+                    labels = None
+                else:
+                    labels = DBSCAN(eps=eps, min_samples=ms).fit_predict(Xs)
+                    st.write(f"Points de bruit (cluster -1) : **{int((labels == -1).sum())}**")
             else:
                 kmax = st.slider("k maximum (BIC)", 3, 10, 6)
-                bics = [GaussianMixture(k, random_state=0).fit(Xs).bic(Xs) for k in range(1, kmax + 1)]
+                X_eval = Xs if len(Xs) <= 5000 else Xs[np.linspace(0, len(Xs) - 1, 5000, dtype=int)]
+                if len(Xs) > len(X_eval):
+                    st.caption("Le critère BIC est estimé sur un échantillon de 5 000 lignes; le modèle final utilise toutes les lignes.")
+                bics = gmm_bic_profile(X_eval, kmax)
                 show(px.line(x=list(range(1, kmax + 1)), y=bics, markers=True,
                              title="BIC (plus bas = mieux)", labels={"x": "k", "y": "BIC"}))
                 k = st.slider("Nombre de composantes", 1, 10, int(np.argmin(bics)) + 1)
@@ -1843,6 +2316,7 @@ elif page == P_NSUP:
                 st.dataframe(pd.Series(labels).value_counts().rename("Effectif"))
                 if st.button("➕ Ajouter la colonne « cluster » au jeu de données"):
                     s = pd.Series(labels, index=X.index)
+                    st.session_state.pop("res", None)
                     st.session_state.df["cluster"] = s.reindex(df.index).astype("Int64").astype(str)
                     st.success("Colonne ajoutée : utilisable dans les autres pages.")
 
@@ -1850,7 +2324,7 @@ elif page == P_NSUP:
         vars_ = st.multiselect("Variables", quanti, default=quanti[:6], key="av")
         if len(vars_) >= 2:
             X = df[vars_].dropna()
-            Xs = StandardScaler().fit_transform(X)
+            Xs = standardiser(X)
             n = st.slider("Nombre de composantes", 2, min(len(vars_), 10), min(len(vars_), 5))
             pca = PCA(n_components=n).fit(Xs)
             ev = pca.explained_variance_ratio_ * 100
@@ -1891,14 +2365,14 @@ elif page == P_NSUP:
         contam = st.slider("Proportion d'anomalies attendue", 0.01, 0.30, 0.05, 0.01)
         if len(vars_) >= 2:
             X = df[vars_].dropna()
-            Xs = StandardScaler().fit_transform(X)
+            Xs = standardiser(X)
             iso = IsolationForest(contamination=contam, random_state=0).fit(Xs)
             etiquette = np.where(iso.predict(Xs) == -1, "Anomalie", "Normal")
             proj = PCA(2).fit_transform(Xs)
             dfp = pd.DataFrame({"PC1": proj[:, 0], "PC2": proj[:, 1], "Statut": etiquette})
             st.metric("Anomalies détectées", int((etiquette == "Anomalie").sum()))
             show(px.scatter(dfp, x="PC1", y="PC2", color="Statut", opacity=.8,
-                            color_discrete_map={"Normal": "#7C5CFF", "Anomalie": "#FF4B6E"},
+                            color_discrete_map={"Normal": "#4F8A8B", "Anomalie": "#E07A5F"},
                             title="Isolation Forest"))
             st.dataframe(X[etiquette == "Anomalie"])
 
@@ -1906,43 +2380,103 @@ elif page == P_NSUP:
 # AIDE
 # =====================================================
 elif page == P_AIDE:
-    entete("❓ Aide", "Comprendre les résultats sans être statisticien")
-    st.markdown("""
-### Glossaire
-- **p-value** : probabilité d'observer un résultat aussi extrême si l'hypothèse nulle (H0) était vraie. **p < α** (souvent 0,05) → on rejette H0.
-- **H0 / H1** : H0 = « il n'y a pas d'effet / de différence ». H1 = « il y a un effet ».
-- **Moyenne / médiane** : la médiane est insensible aux valeurs extrêmes.
-- **Écart-type** : dispersion autour de la moyenne. **Variance** = écart-type².
-- **Corrélation (r)** : de -1 à +1. Proche de 0 : pas de lien linéaire. Ne prouve jamais une causalité.
-- **R²** : part de la variabilité expliquée par le modèle (0 à 1). **R² ajusté** : corrigé du nombre de variables.
-- **RMSE / MAE** : erreur moyenne du modèle, dans l'unité de la cible. Plus petit = mieux.
-- **Accuracy** : % de bonnes prédictions. **Précision** : parmi les prédits positifs, combien sont vrais. **Rappel** : parmi les vrais positifs, combien sont trouvés. **F1** : compromis précision/rappel.
-- **AUC** : capacité à séparer deux classes (0,5 = hasard, 1 = parfait).
-- **Validation croisée** : évaluer le modèle sur plusieurs découpages pour une estimation fiable.
-- **Hyperparamètres** : réglages du modèle choisis avant l'entraînement (profondeur d'un arbre, force de régularisation…).
-- **Surapprentissage** : bon en entraînement, mauvais en test. **Sous-apprentissage** : mauvais partout.
-- **Multicolinéarité (VIF)** : variables explicatives trop corrélées entre elles.
+    entete(
+        "📚 Aide",
+        "Un guide simple pour comprendre vos analyses",
+        "Suivez les étapes dans l’ordre ; vous pouvez revenir à cette page à tout moment.",
+    )
 
-### Démarche conseillée
-1. **Données** : vérifie les types et les manquants. 2. **Préparation** : nettoie. 3. **Tableau de bord** : lis les alertes.
-4. **Exploration** puis **Tests** : comprends et vérifie tes hypothèses. 5. **Régression** ou **Modèles** : modélise.
-6. Vérifie le **diagnostic de sur/sous-apprentissage** avant de te fier à un modèle.
+    st.info("**En bref :** importez vos données, vérifiez leur qualité, posez une question précise, puis choisissez l’analyse adaptée.")
+
+    st.markdown("### 1. Le parcours conseillé")
+    st.markdown("""
+1. **Données — Importer et vérifier**  
+   Chargez un fichier CSV ou Excel, ou choisissez un exemple. Vérifiez que chaque colonne contient bien le type de donnée attendu.
+2. **Préparation — Corriger**  
+   Repérez les valeurs manquantes ou incorrectes, puis nettoyez vos données. Gardez une copie de votre fichier d’origine.
+3. **Tableau de bord — Faire un contrôle rapide**  
+   Regardez le nombre de lignes et de colonnes, les doublons et les valeurs absentes.
+4. **Exploration — Comprendre les données**  
+   Consultez les résumés et les graphiques pour repérer les tendances, les écarts ou les valeurs inhabituelles.
+5. **Tests statistiques ou Régression — Répondre à une question**  
+   Comparez des groupes ou mesurez une relation. Choisissez le test selon le type de données et votre question.
+6. **Modèles — Faire des prédictions ou repérer des groupes**  
+   Choisissez un modèle adapté, puis examinez ses résultats et ses erreurs.
+7. **Export — Conserver les résultats**  
+   Téléchargez les données préparées ou les résultats utiles.
 """)
 
+    st.markdown("### 2. Reconnaître le type de variable")
+    st.markdown("""
+| Type | Ce que cela représente | Exemples |
+|---|---|---|
+| **Quantitative** | Une mesure ou un nombre | âge, poids, revenu, durée |
+| **Qualitative** | Une catégorie ou un groupe | ville, produit, couleur, statut |
+| **Date** | Un jour ou un moment | date de vente, mois, heure |
+
+Une colonne de nombres n’est pas toujours une mesure : un code postal ou un numéro de client sert souvent d’identifiant. Ne calculez pas une moyenne de ces codes.
+""")
+
+    st.markdown("### 3. Lire un test statistique")
+    st.markdown("""
+- **H0 (hypothèse de départ)** : il n’y a pas de différence ou de lien détectable.
+- **H1 (hypothèse étudiée)** : il existe une différence ou un lien.
+- **α (seuil)** : la limite choisie avant le test, souvent **0,05**.
+- **p-valeur** : indique si le résultat observé serait inhabituel si H0 était vraie.
+
+**Comment lire le résultat :**
+- Si **p < α**, le résultat est dit *statistiquement significatif* : les données apportent un argument contre H0.
+- Si **p ≥ α**, les données ne suffisent pas à écarter H0. Cela ne prouve pas que les groupes sont identiques.
+
+La p-valeur ne mesure ni l’importance de la différence ni une relation de cause à effet. Regardez aussi les moyennes, les graphiques, la taille de l’effet et le nombre d’observations.
+""")
+    with st.expander("Exemple : comparer deux groupes"):
+        st.markdown("""
+Vous voulez savoir si le **revenu moyen** diffère entre deux services :
+1. Choisissez **2 groupes indépendants** dans « Tests statistiques ».
+2. Sélectionnez *revenu* comme variable quantitative et *service* comme variable de groupe.
+3. Comparez les moyennes et la p-valeur au seuil α affiché dans la barre latérale.
+4. Si le résultat est significatif, vérifiez aussi l’écart entre les moyennes : une petite différence peut être significative sans être importante en pratique.
+
+Pour des mesures prises **sur les mêmes personnes** (par exemple avant et après une formation), utilisez le test apparié.
+""")
+
+    st.markdown("### 4. Comprendre les modèles prédictifs")
+    st.markdown("""
+- **Cible** : la valeur ou la catégorie que vous souhaitez prédire.
+- **Variables explicatives** : les informations utilisées par le modèle pour faire sa prédiction.
+- **Entraînement** : partie des données qui sert à apprendre au modèle.
+- **Test** : partie gardée à l’écart pour vérifier ses prédictions sur des données qu’il n’a pas utilisées pour apprendre.
+- **Surapprentissage** : le modèle fonctionne très bien sur les données d’entraînement, mais moins bien sur de nouvelles données.
+
+Pour une **valeur numérique** (ex. un prix), consultez l’erreur MAE ou RMSE : plus elle est faible, plus les prédictions sont proches, dans l’unité de la cible. Pour une **catégorie** (ex. oui/non), l’exactitude indique la part de prédictions correctes ; si les catégories sont déséquilibrées, examinez aussi la précision, le rappel et le F1.
+""")
+
+    st.markdown("### 5. Petit glossaire")
+    st.markdown("""
+| Terme | Explication simple |
+|---|---|
+| **Moyenne** | Somme des valeurs divisée par leur nombre ; elle peut être tirée par une valeur extrême. |
+| **Médiane** | Valeur du milieu quand les données sont rangées ; elle résiste mieux aux valeurs extrêmes. |
+| **Écart-type** | Indique si les valeurs sont proches de la moyenne ou très dispersées. |
+| **Corrélation** | Indique si deux mesures varient ensemble. Une corrélation ne prouve pas que l’une cause l’autre. |
+| **R²** | Part des variations de la cible expliquée par un modèle de régression ; un R² élevé ne garantit pas de bonnes prédictions futures. |
+| **Validation croisée** | Répète l’évaluation sur plusieurs découpages des données pour mieux estimer la stabilité d’un modèle. |
+""")
+    st.warning("**À retenir :** vérifiez toujours la qualité et le sens de vos données. Un test ou un modèle aide à répondre à une question ; il ne remplace pas l’interprétation du contexte.")
 # =====================================================
 # EXPORT
 # =====================================================
 elif page == P_EXPORT:
-    entete("📤 Export", "Télécharge tes données nettoyées")
+    entete("💾 Export", "Télécharger les données et les résultats",
+           "Exportez le jeu de données actuellement affiché ou les résumés et résultats de modèles disponibles.")
     st.write(f"Données actuelles : **{df.shape[0]} lignes × {df.shape[1]} colonnes**")
-    st.download_button("⬇️ CSV", df.to_csv(index=False).encode("utf-8"),
+    st.download_button("⬇️ CSV", csv_bytes(df),
                        "donnees_nettoyees.csv", "text/csv")
-    tampon = io.BytesIO()
-    df.to_excel(tampon, index=False)
-    st.download_button("⬇️ Excel", tampon.getvalue(), "donnees_nettoyees.xlsx")
+    st.download_button("⬇️ Excel", excel_bytes(df), "donnees_nettoyees.xlsx")
     if quanti:
         st.download_button("⬇️ Résumé statistique (CSV)",
-                           df[quanti].describe().T.round(4).to_csv().encode("utf-8"),
+                           numeric_summary(df[quanti]).round(4).to_csv().encode("utf-8"),
                            "resume_statistique.csv", "text/csv")
     R = st.session_state.get("res")
     if R is not None:
